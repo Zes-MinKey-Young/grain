@@ -113,6 +113,15 @@ function refresh(document: vscode.TextDocument, collection: vscode.DiagnosticCol
         // 分析炸了也要把旧的诊断清掉，否则红线会一直挂着
         console.error('[grain] analysis failed', error);
         collection.delete(document.uri);
+
+        // 缓存也必须一起清：hover / 补全 / 语义高亮都是从 `analyses` 里取最新结果的，
+        // 留着上一份就等于"文件已经改坏了，界面还显示改之前的样子"。更糟的是
+        // 一旦某次分析在**写进缓存之后、注册 provider 之前**抛错，后续每轮都可能
+        // 读到这份旧结果 —— 现象就是"爆红一次之后怎么改都不响应"
+        const key = document.uri.toString();
+
+        analyses.get(key)?.analysis.dispose();
+        analyses.delete(key);
     }
 }
 
@@ -357,10 +366,31 @@ export function activate(context: vscode.ExtensionContext): void {
             }
         );
 
+    /**
+     * 逃生舱：把分析相关的缓存（文档分析 / tsconfig / 组件 props）全清掉重新来。
+     *
+     * 扩展内部状态一旦卡住（比如某个文档的分析结果再也不更新），重启窗口太重，
+     * 跑这个命令就够。
+     */
+    const restartCommand = vscode.commands.registerCommand('grain.restartAnalysis', () => {
+        for (const entry of analyses.values()) entry.analysis.dispose();
+
+        analyses.clear();
+        collection.clear();
+        forgetTsconfig();
+
+        for (const document of vscode.workspace.textDocuments) {
+            if (isGrain(document)) schedule(document);
+        }
+
+        vscode.window.showInformationMessage('Grain: analysis cache cleared, re-analyzing…');
+    });
+
     context.subscriptions.push(
         vscode.workspace.registerTextDocumentContentProvider(OUTPUT_SCHEME, outputs),
         compileCommand('js'),
-        compileCommand('css')
+        compileCommand('css'),
+        restartCommand
     );
 }
 

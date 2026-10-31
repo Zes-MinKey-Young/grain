@@ -1700,12 +1700,16 @@ export function analyze(source: string, filename: string): Analysis {
             }
 
             typescriptService.update(virtual, virtualText + open + tail);
-            const info = typescriptService.quickInfo(virtual, at);
 
-            // 还原：临时声明只在这一次 hover 里有效，别留在语言服务里影响别的功能
-            typescriptService.update(virtual, virtualText);
-
-            return info;
+            try {
+                return typescriptService.quickInfo(virtual, at);
+            } finally {
+                // 还原：临时声明只在这一次 hover 里有效，别留在语言服务里影响别的功能。
+                // 必须放 finally —— 中间任何一步抛错都会把"加了临时声明的版本"永久留在
+                // 语言服务里，之后所有 hover / 补全 / 语义诊断都对着这份被污染的文本跑，
+                // 表现出来就是"报错一次之后再也不好使了"。
+                typescriptService.update(virtual, virtualText);
+            }
         },
 
         semantic(): SemanticProblem[] {

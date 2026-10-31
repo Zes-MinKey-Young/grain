@@ -22,7 +22,8 @@
     "activationEvents": [
         "onLanguage:grain",
         "onCommand:grain.compileJs",
-        "onCommand:grain.compileCss"
+        "onCommand:grain.compileCss",
+        "onCommand:grain.restartAnalysis"
     ],
     "contributes": {
         "configurationDefaults": {
@@ -79,6 +80,10 @@
             {
                 "command": "grain.compileCss",
                 "title": "Grain: Compile current file → CSS"
+            },
+            {
+                "command": "grain.restartAnalysis",
+                "title": "Grain: Restart analysis (clear caches)"
             }
         ],
         "configuration": {

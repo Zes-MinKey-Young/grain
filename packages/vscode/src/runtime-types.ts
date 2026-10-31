@@ -74,8 +74,44 @@ export function reactiveSet<T>(initial?: Set<T>): Set<T> & ReactiveContainer;
 /**
  * 响应式循环的检测点。dev 下由编译器埋进每个刷新函数；
  * 短时间内被叫太多次就抛。产物代码才会用到，手写组件时不用管它。
+ *
+ * 第一个参数是**刷新函数本身**（按实例隔离），第二个是组件文件名。
  */
-export function guard(name: string): void;
+export function guard(refresh: (...args: never[]) => unknown, context?: string): void;
+
+/** 一条路由：path 里的 :id 会变成 route.params.id */
+export interface RouteDef {
+    path: string;
+    component: unknown;
+}
+
+/** 当前路由。params 是 :xxx 段解出来的参数 */
+export interface Route {
+    path: string;
+    pattern: string;
+    params: Record<string, string>;
+    base: string;
+    fullPath: string;
+}
+
+export const route: Writable<Route>;
+
+export interface Router {
+    start(): void;
+    navigate(to: string, options?: { replace?: boolean }): void;
+}
+
+export function createRouter(options: {
+    routes: RouteDef[];
+    target: Element;
+    base?: string;
+}): Router;
+
+/** 跳转（相对 base 的路径） */
+export function navigate(to: string, options?: { replace?: boolean }): void;
+
+/** 给普通 `<a>` 挂上客户端跳转，不刷新整页 */
+export function link(anchor: Element, router: Router): void;
 `;
 
 /** 语言服务里认这个模块名 */
