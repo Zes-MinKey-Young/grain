@@ -1,5 +1,6 @@
 .vscode/**
 .gitignore
+
 node_modules/**
 src/**
 tsconfig.json
@@ -7,3 +8,10 @@ tsconfig.json
 # 这些已经 bundle 进 dist/extension.js 了
 dist/vscode/**
 dist/compiler/**
+
+# 打包用不到的东西
+.tmp/**
+tests/**
+scripts/**
+*.log
+*.vsix
