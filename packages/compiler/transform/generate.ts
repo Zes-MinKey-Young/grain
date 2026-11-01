@@ -1118,6 +1118,9 @@ class Generator {
      * 标记它们属于哪一行（见 `PendingWrapper.row`）。
      */
     private currentRow: number | null = null;
+
+    /** 还没填回 `render$X` 的行内处理器定义（按行号）。见 `flushRowWrappers()` */
+    private pendingRows = new Map<number, string[]>();
     /** 行编号自增用 */
     private rowCounter = 0;
     /** 哪些列表写了 `with key = ...`：只有它们能按键定位（Map / Set 的方法要靠这个） */
@@ -1280,6 +1283,9 @@ class Generator {
         // 槽位数组要在元素创建之前声明——元素创建时会往里填各自的 update
         const listenSlots = this.listenSlotDeclarations();
         if (listenSlots.length > 0) instance.push('', ...listenSlots);
+
+        // 模板语句到此才算齐（分支里的 `{#for}` 是后合并进来的），补最后一次
+        this.flushRowWrappers();
 
         instance.push('', '/* template */', ...this.statements);
 
@@ -2193,9 +2199,27 @@ class Generator {
             }
         }
 
-        if (byRow.size > 0) this.fillRowWrappers(byRow);
+        // 行内处理器的位置还不能保证都生成完了（`{:else}` 分支里的 `{#for}` 语句
+        // 是在之后才合并进 `this.statements` 的），先缓存，最后一趟再补
+        for (const [id, lines] of byRow) this.pendingRows.set(id, lines);
+
+        this.flushRowWrappers();
 
         return output;
+    }
+
+    /**
+     * 把还没填回去的行内处理器定义写进 `/*@row:N*\/` 占位符。
+     *
+     * 要调两次：`wrapperStatements()` 时「大多数」行已经生成好了，但 `{#if}`
+     * 分支（尤其是 `{:else}`）里的 `{#for}` 语句是稍后才并入 `this.statements` 的，
+     * 那时候占位符还不存在 —— 只填一次就会漏，产物里留下悬空的 `__handler$N`。
+     * 第二次在模板语句即将插入 `instance` 之前调（见 `generate()`）。
+     */
+    private flushRowWrappers(): void {
+        if (this.pendingRows.size === 0) return;
+
+        this.fillRowWrappers(this.pendingRows);
     }
 
     /**
