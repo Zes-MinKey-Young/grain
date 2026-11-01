@@ -1,4 +1,4 @@
-export { Parser, parse, parseRoot, type ParseOptions } from './parser.ts';
+export { Parser, parse, parseRoot, stripBom, type ParseOptions } from './parser.ts';
 export { ParseError } from './errors.ts';
 export { scanScript, scanExpression, scanStyle, type ScanResult } from './scan.ts';
 export { checkBindings } from './check.ts';

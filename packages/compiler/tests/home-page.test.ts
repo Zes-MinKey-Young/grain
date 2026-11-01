@@ -11,7 +11,8 @@ import { compile } from '..';
 // 症状：谱面数据回来后列表出现了，但 `{:else}` 那句"还没有谱面"仍留在 DOM 里。
 // 自己手写的近似模板复现不出来，所以这里用原文。
 
-const APP = 'D:/zes/VSCode/kipphi-apparatus/src/routes/+page.grain';
+// monorepo 之后首页搬到了 apps/desktop 下
+const APP = 'D:/zes/VSCode/kipphi-apparatus/apps/desktop/src/routes/+page.grain';
 const runtimePath = join(import.meta.dir, '..', '..', 'runtime', 'index.ts');
 const tmp = (...parts: string[]) => join(import.meta.dir, '..', '..', '..', '.tmp', ...parts);
 

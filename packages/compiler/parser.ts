@@ -291,11 +291,22 @@ export class Parser {
 }
 
 /** 解析一个 grain 组件，返回完整 Root（CSS 与 TS 均已解析） */
+/**
+ * 去掉文件开头的 BOM。
+ *
+ * 编辑器保存时经常带 `\uFEFF`，如果不处理，它会被当成模板里的一段文本
+ * （页面上就是一个 `<span>&#xFEFF;</span>`），在 flex 布局里凭空顶出一行；
+ * 而且它会让所有 range 偏移整体差 1。
+ */
+export function stripBom(source: string): string {
+    return source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
+}
+
 export function parse(source: string, options: ParseOptions = {}): Root {
-    return new Parser(source, options).parse();
+    return new Parser(stripBom(source), options).parse();
 }
 
 /** 只做第一阶段：解析出 Root 的骨架，script / style 只有原文 */
 export function parseRoot(source: string, options: ParseOptions = {}): RootStage {
-    return new Parser(source, options).parseRoot();
+    return new Parser(stripBom(source), options).parseRoot();
 }
