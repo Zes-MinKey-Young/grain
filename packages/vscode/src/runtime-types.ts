@@ -110,7 +110,7 @@ export function createRouter(options: {
 /** 跳转（相对 base 的路径） */
 export function navigate(to: string, options?: { replace?: boolean }): void;
 
-/** 给普通 `<a>` 挂上客户端跳转，不刷新整页 */
+/** 给普通的 a 标签挂上客户端跳转，不刷新整页 */
 export function link(anchor: Element, router: Router): void;
 `;
 
