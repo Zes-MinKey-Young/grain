@@ -16,7 +16,7 @@ it('declares create as async when the script awaits at the top level', () => {
         { filename: 'A.grain' }
     ).js;
 
-    expect(js).toContain('export async function create(props = {}, children = null, __at) {');
+    expect(js).toContain('export async function create(__props = {}, __children = null, __at) {');
     expect(js).toContain('const data = await load();');
     expect(js).toContain('create.async = true;');
 });

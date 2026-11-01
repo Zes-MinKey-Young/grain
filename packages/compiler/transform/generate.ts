@@ -1328,7 +1328,7 @@ class Generator {
         }
 
         // 套一层稳定的外壳：HMR 换实例时只换里面，父组件持有的引用不动
-        instance.push('', `return component(${rootName}, create, props, children);`);
+        instance.push('', `return component(${rootName}, create, __props, __children);`);
 
         const indent = (line: string, spaces: number) => (line ? ' '.repeat(spaces) + line : '');
         // `<script>` 里写了顶层 `await`：`create` 直接声明成 async，返回 Promise。
@@ -1340,7 +1340,7 @@ class Generator {
         output.push(
             '',
             // `__at` 而不是 `at`：用户代码里可能有叫 at 的变量（实测撞过 `let at = 0`）
-            `export ${async ? 'async ' : ''}function create(props = {}, children = null, __at) {`,
+            `export ${async ? 'async ' : ''}function create(__props = {}, __children = null, __at) {`,
             ...instance.map((line) => indent(line, 2)),
             '}'
         );
@@ -1566,7 +1566,7 @@ class Generator {
         if (props) this.propNames = props.names;
 
         if (props) {
-            edits.push({ start: props.call[0], end: props.call[1], text: 'props' });
+            edits.push({ start: props.call[0], end: props.call[1], text: '__props' });
 
             // 解构里去掉 children（跟 create() 的参数重名）和 `$bindable` 项
             if (props.id) {
@@ -1616,7 +1616,7 @@ class Generator {
             edits.push({
                 start,
                 end,
-                text: `\nconst ${bindable.binding} = toBinding(props[${JSON.stringify(bindable.prop)}], ${bindable.fallback});\nlet ${bindable.name} = ${bindable.binding}.get();`
+                text: `\nconst ${bindable.binding} = toBinding(__props[${JSON.stringify(bindable.prop)}], ${bindable.fallback});\nlet ${bindable.name} = ${bindable.binding}.get();`
             });
 
             this.bindableListens.push({ binding: bindable.binding, name: bindable.name });
@@ -2423,8 +2423,8 @@ class Generator {
         const slotUpdates = this.updateCalls(new Set(['children']));
 
         if (slotUpdates) {
-            body.push('  if ($children !== undefined && $children !== children) {');
-            body.push('    children = $children;');
+            body.push('  if ($children !== undefined && $children !== __children) {');
+            body.push('    __children = $children;');
             body.push(`    ${slotUpdates}`);
             body.push('  }');
         }
