@@ -1119,6 +1119,14 @@ class Generator {
      */
     private currentRow: number | null = null;
 
+    /**
+     * 当前正在生成的 `{#if}` 分支里创建的列表（`{#for}` 产出）。
+     *
+     * 分支被切走时要 dispose 掉它们：列表的节点是列表自己管的，分支的 fragment
+     * 只记自己建的那几个，不 dispose 的话分支复活时旧行会被再插一遍。
+     */
+    private branchLists: string[] | null = null;
+
     /** 还没填回 `render$X` 的行内处理器定义（按行号）。见 `flushRowWrappers()` */
     private pendingRows = new Map<number, string[]>();
     /** 行编号自增用 */
@@ -3339,7 +3347,20 @@ class Generator {
             //
             // 引用 `__ifFrag$N` 是安全的：它虽然在本函数里声明，但生成的刷新调用
             // 都走 `Slot.outer` 映射回 if 块（`updateCalls` 不会直接发 `__ifFrag$N`）。
-            const [items, statements] = this.capture(() => this.children(children, frag), false);
+            const outerLists = this.branchLists;
+            const lists = outerLists ?? [];
+
+            this.branchLists = lists;
+
+            let captured: [string[], string[]];
+
+            try {
+                captured = this.capture(() => this.children(children, frag), false);
+            } finally {
+                this.branchLists = outerLists;
+            }
+
+            const [items, statements] = captured;
 
             const body = statements.length > 0 ? `${statements.join('\n')}\n` : '';
 
@@ -3349,7 +3370,12 @@ class Generator {
                 `    const ${render} = () => {`,
                 ...(body ? body.split('\n').map((line) => (line ? `        ${line}` : line)) : []),
                 `        const ${frag} = creFragment([${items.join(', ')}]);`,
-                `        return { frag: ${frag}, nodes: Array.from(${frag}.el.childNodes) };`,
+                `        return {`,
+                `            frag: ${frag},`,
+                `            nodes: Array.from(${frag}.el.childNodes),`,
+                // 分支被切走时把这一支里的列表全部报废
+                `            dispose: () => { ${lists.map((list) => `${list}?.dispose?.();`).join(' ')} }`,
+                `        };`,
                 '    };'
             ].join('\n');
         };
@@ -3386,10 +3412,21 @@ class Generator {
             ...renders,
             `    const ${cache} = [];`,
             `    const __renders$ = [${branches.map((branch) => branch.render).join(', ')}];`,
+            '    let __prevWhich = -1;',
             '    return () => {',
             '        let __which = -1;',
             `        ${choose}`,
             '        if (__which < 0) return [];',
+            // 换了分支：先把上一支里的列表 dispose 掉（节点归列表管，光摘 fragment 不够），
+            // 并把缓存的那一项丢掉 —— 列表已经报废，下次切回来必须重建，
+            // 否则复用一个 disposed 列表会渲染出空内容
+            '        if (__which !== __prevWhich) {',
+            '            if (__prevWhich >= 0) {',
+            `                ${cache}[__prevWhich]?.dispose?.();`,
+            `                ${cache}[__prevWhich] = undefined;`,
+            '            }',
+            '            __prevWhich = __which;',
+            '        }',
             `        const __entry = ${cache}[__which] ??= __renders$[__which]();`,
             // 分支已经建过：重跑 fragment 的子闭包（插值刷新），节点不重建
             '        __entry.frag();',
@@ -3571,6 +3608,7 @@ class Generator {
             .join(' ');
 
         this.needsList = true;
+        this.branchLists?.push(list);
 
         this.statements.push(
             `const ${render} = (${iter}) => {`,

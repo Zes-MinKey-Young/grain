@@ -251,6 +251,14 @@ class ListImpl {
     private options!: ListOptions;
 
     /**
+     * 已经死掉的列表。
+     *
+     * `{#if}` 分支被切走时，分支里的 `{#for}` 列表要跟着报废：它的节点已经不在
+     * 文档里了，继续 `sync` 只会往真空里塞、或者在分支复活时重复插入。
+     */
+    disposed = false;
+
+    /**
      * 初始化（不用 constructor，是因为载体是个函数——要能被 `update$0(0)` 直接调用，
      * 而 class 的构造器没法用在函数身上）
      */
@@ -263,6 +271,30 @@ class ListImpl {
         this.byKey = new Map();
     }
 
+    /**
+     * 报废：把行节点摘掉，之后所有改动都不再落地。
+     *
+     * `{#if}` 分支切换时必须调 —— 分支里的 `{#for}` 生成的是独立的列表对象，
+     * 分支的 fragment 只记录自己建的那几个节点，列表插进来的行不在其中。
+     * 不 dispose 的话分支复活时列表会把自己那份旧行再 `sync` 一遍。
+     */
+    dispose(): void {
+        if (this.disposed) return;
+
+        this.disposed = true;
+
+        for (const entry of this.entries) this.drop(entry.nodes);
+
+        this.drop(this.empty);
+
+        this.entries = [];
+        this.empty = [];
+        this.values = [];
+        this.byKey.clear();
+
+        this.el.parentNode?.removeChild(this.el);
+    }
+
     /** 作为 updater 被父级调用时：重新取一次列表再比对（没有 source 就什么都不做） */
     /**
      * 作为 updater 被父级调用：整块刷新。
@@ -271,6 +303,7 @@ class ListImpl {
      * 全量刷 —— 所以传 `force`，每一项都重跑一遍。
      */
     invoke(): void {
+        if (this.disposed) return;
         if (this.options.source) this.sync(this.options.source(), true);
     }
 
@@ -334,6 +367,7 @@ class ListImpl {
     }
 
     sync(items: Iterable<unknown> | null | undefined, force = false): void {
+        if (this.disposed) return;
         // `force`：整块刷新（外层依赖变了 / 变量被重新赋值）—— 每行都要**整行**重跑，
         // 不能走"值没变就只刷下标"的快速路径（那条只刷新读了下标的片段，
         // 行里读外层变量的绑定会被跳过）
@@ -407,6 +441,7 @@ class ListImpl {
     }
 
     push(...added: unknown[]): void {
+        if (this.disposed) return;
         this.setEmpty(false);
 
         // 已有的项一点没动，所以只需要建新的
@@ -421,6 +456,7 @@ class ListImpl {
     }
 
     shift(): void {
+        if (this.disposed) return;
         if (this.entries.length === 0) return;
 
         this.drop(this.entries[0].nodes);
@@ -433,6 +469,7 @@ class ListImpl {
     }
 
     unshift(...added: unknown[]): void {
+        if (this.disposed) return;
         this.setEmpty(false);
 
         const created = added.map((item, at) =>
@@ -448,6 +485,7 @@ class ListImpl {
     }
 
     splice(at: number, remove: number, ...added: unknown[]): void {
+        if (this.disposed) return;
         const from = Math.max(0, at);
 
         for (const entry of this.entries.slice(from, from + remove)) this.drop(entry.nodes);
@@ -492,6 +530,7 @@ class ListImpl {
      * 值先全部写进 `values` 再动 DOM —— 顺序执行的话，后面那个会读到前面覆盖掉的值。
      */
     setRows(pairs: Array<[number, unknown]>): void {
+        if (this.disposed) return;
         if (pairs.length === 0) return;
 
         // 项带下标时（`entries()`）值是拼出来的：`[at, value]`，不能拿裸值去 update，
@@ -585,6 +624,7 @@ class ListImpl {
      * 转成 NaN、直接 return，于是 Map 上这么写**静默不刷新**。
      */
     setPath(index: unknown, prop: string): void {
+        if (this.disposed) return;
         const entry = this.byKey.has(index) ? this.byKey.get(index) : this.entries[Number(index)];
 
         if (!entry) return;
@@ -595,6 +635,7 @@ class ListImpl {
 
     /** `items[i] = v`：只换那一项（复用它的 DOM），不碰其余的 */
     setAt(index: number, value: unknown): void {
+        if (this.disposed) return;
         const at = Number(index);
 
         if (!Number.isInteger(at) || at < 0 || at >= this.entries.length) return;
@@ -628,6 +669,7 @@ class ListImpl {
 
     /** `map.set(k, v)` / `set.add(v)`：键有了就只换那一项，没有就追加 */
     setKey(key: unknown, value: unknown): void {
+        if (this.disposed) return;
         // 没有键就说不清是哪一项。编译器不会给这种 for 生成调用，这里只是兜底
         if (!this.options.key) return;
 
@@ -651,6 +693,7 @@ class ListImpl {
 
     /** `map.delete(k)` / `set.delete(v)`：删掉那一项，后面的内容跟着换 */
     removeKey(key: unknown): void {
+        if (this.disposed) return;
         const found = this.byKey.get(key);
 
         if (!found) return;
@@ -671,6 +714,7 @@ class ListImpl {
 
     /** `map.clear()` / `set.clear()`：清空（空列表分支会重新出现） */
     clear(): void {
+        if (this.disposed) return;
         for (const entry of this.entries) this.drop(entry.nodes);
 
         this.entries = [];
@@ -682,6 +726,7 @@ class ListImpl {
 
     /** 响应式容器发来的一次改动：按它动，说不清就整块比对 */
     apply(change: ContainerChange): void {
+        if (this.disposed) return;
         switch (change[0]) {
             case CHANGE_PUSH:
                 this.push(...change[1]);
