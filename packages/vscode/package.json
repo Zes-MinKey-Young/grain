@@ -2,7 +2,7 @@
     "name": "grain-vscode",
     "displayName": "Grain.ts",
     "description": "Grain.ts language support: syntax highlighting, diagnostics, go-to-definition, hover, completion and component prop hints",
-    "version": "0.4.4",
+    "version": "0.4.5",
     "publisher": "grain-ts",
     "license": "MIT",
     "icon": "images/icon.png",
@@ -42,7 +42,11 @@
                 "extensions": [
                     ".grain"
                 ],
-                "configuration": "./language-configuration.json"
+                "configuration": "./language-configuration.json",
+                "icon": {
+                    "light": "./images/icon.png",
+                    "dark": "./images/icon.png"
+                }
             }
         ],
         "grammars": [
