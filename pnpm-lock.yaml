@@ -60,6 +60,9 @@ importers:
       css-tree:
         specifier: ^3.2.1
         version: 3.2.1
+      oxc-parser:
+        specifier: ^0.153.0
+        version: 0.153.0
       typescript:
         specifier: '>=5.0.0 <7.0.0'
         version: 6.0.3

@@ -200,12 +200,9 @@ import { writable } from 'svelte/store';   →   import { writable } from '@grai
 | `$app/stores` 的 `page` | ✗ 自己用 `location` / `route` |
 | `+layout.svelte` | ✗ 没有 `+layout.grain` —— 手写 shell 组件 |
 | `+error.svelte` | ✗ |
-| SSR / 预渲染 | ✗ Grain 是纯客户端挂载 |
-| `+page.ts` 的 `load()` | ✗ 在组件 `onmount` 里自己取数 |
-| `$app/stores` 的 `page` | ✗ 自己用 `location` / 路由 API |
-| `+layout.svelte` | ✗ 手写 shell 组件 |
-| `+error.svelte` | ✗ |
-| SSR / 预渲染 | ✗ Grain 是纯客户端挂载 |
+| SSR | ✗ Grain 是纯客户端挂载 |
+| `adapter-static` + `export const prerender` | ≈ `grain({ pages: true })`：每条静态路由生成一个真 HTML（构建期产物，不是 SSR） |
+| `src/app.html` | `app.html`（同名；多页模式下当模板用） |
 
 ## 挂载入口
 
@@ -217,3 +214,6 @@ App(document.getElementById('app')!);
 ```
 
 Svelte 的 `new App({ target })` ↔ 改成函数调用。
+
+但 `grain({ pages: true })`（多页模式）不写 `main.ts`：插件按 `src/routes/*/+page.grain`
+给每页生成入口并自己 mount，`app.html` 里的 module 脚本会被替换掉。

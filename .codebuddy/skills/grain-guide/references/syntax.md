@@ -209,7 +209,9 @@ src/routes/posts/[...all]/+page.grain  ->  兜底（排序压到最后）
 <script onmount>
     const outlet = document.getElementById("outlet");
 
-    createRouter({ routes, target: outlet }).start();
+    // base：部署在子路径（GitHub Pages 项目页之类）时填 vite 的 base，
+    // 也就是 import.meta.env.BASE_URL；缺省是 "/"
+    createRouter({ routes, target: outlet, base: import.meta.env.BASE_URL }).start();
 </script>
 ```
 
@@ -240,11 +242,42 @@ src/routes/posts/[...all]/+page.grain  ->  兜底（排序压到最后）
 `start()` 之后所有站内 `<a>` 都在 `document` 上被拦截；代码里用 `navigate(to, { replace })`
 （它驱动最近一个 `start()` 过的路由器）。浏览器前进后退走 `popstate`。
 
-`createRouter({ routes, target, fallback })` 返回 `{ route, navigate, start, stop }`；
+`createRouter({ routes, target, base, fallback })` 返回 `{ route, navigate, start, stop }`；
 `fallback` 是都没匹配上时挂的页面，`stop()` 撤监听并调掉已挂页面的 dispose。
 
-**没有** SSR / 预渲染，也**没有** `+layout.grain`（外壳自己写组件）。只有 `+page.grain`
+**没有** SSR，也**没有** `+layout.grain`（外壳自己写组件）。只有 `+page.grain`
 算路由，目录里可以放共用的子组件。
+
+### 多页（MPA）：每条路由一个真 HTML
+
+默认是「一个 `index.html` + 前端路由」。换成多页就不用前端路由了：
+
+```ts
+// vite.config.mts
+export default defineConfig({ plugins: [grain({ pages: true })] });
+```
+
+```
+src/routes/+page.grain          ->  index.html
+src/routes/record/+page.grain   ->  record/index.html
+```
+
+什么时候要它：静态托管（GitHub Pages 之类）没有「找不到就回 index.html」这回事。SPA 得靠
+`404.html` 兜底 —— 页面能开，但**状态码是 404**；多页下每条路由都是真文件，状态码就对。
+
+- 模板读项目根的 **`app.html`**（和 SvelteKit 同名），里面原来的 module 脚本会被换成该页入口。
+  模板里要有挂载点，默认 `#app`，可用 `pages: { mount: '#root' }` 改；模板路径也能用
+  `pages: { template: 'shell.html' }` 指定
+- 每页生成一个 `__grain-page.ts`，直接 mount 那个 `+page.grain`，**不经过路由** ——
+  `grain:routes` / `createRouter` 都用不上了，`src/main.ts` 和 `App.grain` 可以删；
+  站内链接恢复成普通的 `<a href>`（真跳转，没有 `navigate()` 拦截）
+- 生成物（`index.html`、`record/index.html`、`**/__grain-page.ts`）记得进 `.gitignore`
+- 动态段（`[id]` / `[...all]`）没有参数，没法预渲染：跳过并 warn
+- 页面地址多一层目录，`public/` 里的资源**不能写 `./x.png`**（会解析成 `/record/x.png`），
+  一律 `import.meta.env.BASE_URL + 'x.png'`；站内链接同理
+- dev / preview 下 `/record` 会 302（preview 是 301）到 `/record/`，和 GitHub Pages 一致
+- 模板缺失、或者模板就是要被覆盖的那个文件（`template: 'index.html'`）时会直接报错，
+  按提示把 `index.html` 改名成 `app.html` 即可
 
 ## 项目结构
 
@@ -264,6 +297,13 @@ tsconfig.json       types: ["@graints/runtime"]
 import App from './App.grain';
 
 App(document.getElementById('app')!);
+```
+
+多页模式（`grain({ pages: true })`）没有 `main.ts` / `App.grain`，入口由插件生成：
+
+```
+app.html                       HTML 模板（要有 #app），不会被当页面输出
+src/routes/*/+page.grain       每页一个，插件据此生成 index.html / <route>/index.html
 ```
 
 ## 编辑器
