@@ -3623,6 +3623,14 @@ class Generator {
         this.needsList = true;
         this.branchLists?.push(list);
 
+        // 行内容写了 `grain:keepalive`：这一轮移出列表时留着，同 key 回来直接复用
+        const rowKeepalive = node.children.some(
+            (child) =>
+                'type' in child &&
+                child.type === 'element' &&
+                Boolean(child.attributes && 'grain:keepalive' in child.attributes)
+        );
+
         this.statements.push(
             `const ${render} = (${iter}) => {`,
             `  ${binding}`,
@@ -3654,7 +3662,7 @@ class Generator {
             // 只给订阅判断用（有没有 subscribe）。source 仍写 `${right}`：
             // 每次重新求值，`entries()` 这种一次性迭代器才不会被耗尽
             `const ${sourceName} = ${right};`,
-            `var ${list} = creList({ render: ${render}, key: ${key}, entry: ${entry}, indexed: ${indexed}, swapByValue: ${swapByValue}, fallback: ${fallback}, source: () => ${right} });`,
+            `var ${list} = creList({ render: ${render}, key: ${key}, entry: ${entry}, indexed: ${indexed}, swapByValue: ${swapByValue}, fallback: ${fallback}, keepalive: ${rowKeepalive}, source: () => ${right} });`,
             `${list}.sync(${right});`,
             // 响应式容器：订阅它的改动。编译期不一定知道谁是响应式（可能是 import 进来的），
             // 所以运行时看有没有 subscribe——连"编译期看不见的改动"也能精确更新

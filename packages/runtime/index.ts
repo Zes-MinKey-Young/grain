@@ -126,6 +126,12 @@ type Entry = ListEntry & {
 };
 
 export interface ListOptions {
+    /**
+     * 被移除的项按 key 留起来（节点一并保留），同一个 key 回来时直接复用。
+     *
+     * 由编译器在 for 的行内容上看到 `grain:keepalive` 时打开。
+     */
+    keepalive?: boolean;
     /** 建一项。第一次调用后，同样的项靠 `update` 复用，不再重建 */
     render(item: unknown, index: number): ListEntry;
     /** `with key = ...` 给出来的键；没有就按位置复用 */
@@ -250,6 +256,9 @@ class ListImpl {
 
     private options!: ListOptions;
 
+    /** keepalive：移除但没销毁的项，按 key 存着等回来 */
+    private retained!: Map<unknown, Entry>;
+
     /**
      * 已经死掉的列表。
      *
@@ -269,6 +278,9 @@ class ListImpl {
         this.empty = [];
         this.values = [];
         this.byKey = new Map();
+        // 类字段的初始化器不会执行（实例是 Object.setPrototypeOf 造的），只能在这儿给
+        this.disposed = false;
+        this.retained = new Map();
     }
 
     /**
@@ -287,10 +299,13 @@ class ListImpl {
 
         this.drop(this.empty);
 
+        for (const kept of this.retained.values()) this.drop(kept.nodes);
+
         this.entries = [];
         this.empty = [];
         this.values = [];
         this.byKey.clear();
+        this.retained.clear();
 
         this.el.parentNode?.removeChild(this.el);
     }
@@ -337,6 +352,32 @@ class ListImpl {
         if (this.options.key) this.byKey.set(entry.key, entry);
 
         this.place(entry.nodes, before);
+
+        return entry;
+    }
+
+    /** 复用一个被 keepalive 留着的项：重绑值、刷新片段、放回原位 */
+    private reuse(entry: Entry, item: unknown, index: number): Entry {
+        entry.update(item, index, false);
+        entry.item = item;
+        entry.at = index;
+
+        if (this.options.key) this.byKey.set(entry.key, entry);
+
+        this.place(entry.nodes, null);
+
+        return entry;
+    }
+
+    /** 复用一个被 keepalive 留着的项：重绑值、刷新片段、放回原位 */
+    private reuse(entry: Entry, item: unknown, index: number): Entry {
+        entry.update(item, index, false);
+        entry.item = item;
+        entry.at = index;
+
+        if (this.options.key) this.byKey.set(entry.key, entry);
+
+        this.place(entry.nodes, null);
 
         return entry;
     }
@@ -412,12 +453,23 @@ class ListImpl {
                     this.byKey.set(key, found);
                     kept.push(found);
                 } else {
-                    kept.push(this.add(next[i], i, null));
+                    const cached = this.options.keepalive ? this.retained.get(key) : undefined;
+
+                    if (cached) {
+                        this.retained.delete(key);
+                        kept.push(this.reuse(cached, next[i], i));
+                    } else {
+                        kept.push(this.add(next[i], i, null));
+                    }
                 }
             }
 
-            // 没对上的旧项：删掉
-            for (const stale of oldByKey.values()) this.drop(stale.nodes);
+            // 没对上的旧项：keepalive 的话把节点摘下存着（下次同 key 复用），否则删掉
+            for (const [key, stale] of oldByKey) {
+                this.drop(stale.nodes);
+
+                if (this.options.keepalive) this.retained.set(key, stale);
+            }
 
             this.entries = kept;
 
