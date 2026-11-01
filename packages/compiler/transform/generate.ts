@@ -3332,7 +3332,19 @@ class Generator {
         const slotBase = this.slots.length;
 
         /** 每个分支一个 render：建树语句全收在里面，条件成立时才跑 */
-        const branches: Array<{ test: string | null; render: string }> = [];
+        const branches: Array<{ test: string | null; render: string; keepalive: boolean }> = [];
+
+        /**
+         * 分支内容的**直接子节点**上写了 `grain:keepalive` 时，切走不销毁，
+         * 下次切回来复用同一份（默认行为是像 Svelte 那样销毁重建）。
+         */
+        const isKeepalive = (children: TemplateNode[]): boolean =>
+            children.some(
+                (child) =>
+                    'type' in child &&
+                    child.type === 'element' &&
+                    Boolean(child.attributes && 'grain:keepalive' in child.attributes)
+            );
 
         const plan = (test: string | null, children: TemplateNode[]) => {
             const render = `__ifBranch$${this.counter++}`;
@@ -3364,7 +3376,7 @@ class Generator {
 
             const body = statements.length > 0 ? `${statements.join('\n')}\n` : '';
 
-            branches.push({ test, render });
+            branches.push({ test, render, keepalive: isKeepalive(children) });
 
             return [
                 `    const ${render} = () => {`,
@@ -3412,16 +3424,17 @@ class Generator {
             ...renders,
             `    const ${cache} = [];`,
             `    const __renders$ = [${branches.map((branch) => branch.render).join(', ')}];`,
+            // 写了 grain:keepalive 的分支切走时不销毁
+            `    const __keepalive$ = [${branches.map((branch) => String(branch.keepalive)).join(', ')}];`,
             '    let __prevWhich = -1;',
             '    return () => {',
             '        let __which = -1;',
             `        ${choose}`,
             '        if (__which < 0) return [];',
-            // 换了分支：先把上一支里的列表 dispose 掉（节点归列表管，光摘 fragment 不够），
-            // 并把缓存的那一项丢掉 —— 列表已经报废，下次切回来必须重建，
-            // 否则复用一个 disposed 列表会渲染出空内容
+            // 换了分支：默认像 Svelte 那样**销毁**上一支（`dispose()` 掉分支里的列表，
+            // 再把缓存项清空，下次切回来重建）；只有写了 `grain:keepalive` 的分支例外。
             '        if (__which !== __prevWhich) {',
-            '            if (__prevWhich >= 0) {',
+            '            if (__prevWhich >= 0 && !__keepalive$[__prevWhich]) {',
             `                ${cache}[__prevWhich]?.dispose?.();`,
             `                ${cache}[__prevWhich] = undefined;`,
             '            }',
