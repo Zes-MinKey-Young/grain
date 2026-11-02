@@ -2369,6 +2369,12 @@ class Generator {
         if (!plain || names.length === 0) {
             const always = `${updates};`;
 
+            // 函数体里有 `return`（比如 `if (!locked) { locked = true; return; }`）时，
+            // 追加在**末尾**的刷新永远跑不到 —— 必须放进 `finally`
+            if (/\breturn\b/.test(inner)) {
+                return `try { ${this.withFlushes(inner, flushPoints, always)} } finally { ${always} }`;
+            }
+
             return `${this.withFlushes(inner, flushPoints, always)}${joiner}${always}`;
         }
 
@@ -2380,7 +2386,15 @@ class Generator {
         const flush = `if (${changed}) { ${updates} } ${pairs};`;
 
         // 用 `let`：`await` 处刷完要重新赋值，快照跟着往前走
-        return `let ${pairs}; ${this.withFlushes(inner, flushPoints, flush)}${joiner}${flush}`;
+        const body = this.withFlushes(inner, flushPoints, flush);
+
+        // 函数体里有 `return` 的话，末尾那段刷新是死代码（放在 `return` 后面）
+        // —— 塞进 `finally`，无论怎么返回都会执行
+        if (/\breturn\b/.test(inner)) {
+            return `let ${pairs}; try { ${body} } finally { ${flush} }`;
+        }
+
+        return `let ${pairs}; ${body}${joiner}${flush}`;
     }
 
     /** 在每个 `await` 前面插一次刷新 */
@@ -3193,10 +3207,17 @@ class Generator {
                 // 写了 state 的函数会自带刷新（见 functionWrappers），直接用它。
                 // 这里按写入判断而不是查 wrappedFunctions —— 模板先于 script() 处理，
                 // 那时候那张表还是空的
-                if ([...this.reactiveWrites(info.writes)].length > 0) return node.name;
+                //
+                // **不要**直接用 `info.writes`：那份是 script 阶段按"语句"收的，
+                // 漏掉了写在 `if` / 循环体内的赋值（`function lock() { if (!locked) { locked = true } }`
+                // 这种就会被判成"没写任何 state"），于是事件处理器不刷新任何槽位，
+                // 表现就是"点了没反应"。这里重新做一次完整遍历。
+                const writes = collectWrites(info.node);
+
+                if ([...this.reactiveWrites(writes)].length > 0) return node.name;
 
                 const name = `${node.name}_$${++this.wrapperCounter}`;
-                this.wrappers.push({ name, node: info.node, writes: info.writes, row: this.currentRow ?? undefined });
+                this.wrappers.push({ name, node: info.node, writes, row: this.currentRow ?? undefined });
                 return name;
             }
         }
