@@ -1429,6 +1429,20 @@ function renderSlot(slot: Slot): void {
         }
     }
 
+    /**
+     * 节点完全没变（`{#if}` 的分支没换，只是外层 slot 被顺带刷了一次）：什么都不用做。
+     *
+     * 以前这里会 `removeChild` + `insertBefore` 一遍 —— 等于把整棵子树从文档里摘下来
+     * 再挂回去，**输入框会因此失焦**：在 `{#if}` 里的对话框打字，每敲一个字符
+     * 焦点就跑掉（`bind:value` 会触发一次外层 slot 刷新）。
+     */
+    if (
+        nodes.length === slot.nodes.length &&
+        nodes.every((node, index) => node === slot.nodes[index])
+    ) {
+        return;
+    }
+
     for (const node of slot.nodes) node.parentNode?.removeChild(node);
     slot.nodes = nodes;
 
