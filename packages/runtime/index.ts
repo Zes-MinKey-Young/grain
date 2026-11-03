@@ -1081,9 +1081,16 @@ export interface Bound {
 class BoundImpl {
     private current: unknown;
     private render: (() => unknown) | null = null;
-    private source: ((update: (value?: unknown) => void) => void) | null = null;
+    private source:
+        | ((update: (value?: unknown) => void) => unknown)
+        | null = null;
+    /** `listen` 返回的取消订阅函数（重新 listen 前先调它，避免重复订阅） */
+    private unsubscribe: (() => void) | null = null;
 
-    init(render?: (() => unknown) | null, listen?: (update: (value?: unknown) => void) => void): void {
+    init(
+        render?: (() => unknown) | null,
+        listen?: (update: (value?: unknown) => void) => unknown
+    ): void {
         this.render = render ?? null;
         this.source = listen ?? null;
         this.current = undefined;
@@ -1094,15 +1101,37 @@ class BoundImpl {
         return this.render ? this.render() : this.current;
     }
 
-    /** 外部源驱动的单向绑定：什么时候重跑由它决定 */
+    /**
+     * 外部源驱动的单向绑定：什么时候重跑由它决定。
+     *
+     * `listen` **可能被调用多次**（分支复用时槽位会重挂），所以先退订上一次。
+     * 约定：`listen` 返回一个函数就当作取消订阅（`store.subscribe` 就是这个形状）。
+     * 没有返回值的（比如直接 `addEventListener`）由调用方自己保证幂等。
+     */
     listen(update: () => void): void {
         if (!this.source) return;
 
-        this.source((value) => {
+        if (this.unsubscribe) {
+            this.unsubscribe();
+            this.unsubscribe = null;
+        }
+
+        const result = this.source((value) => {
             if (value !== undefined) this.current = value;
 
             update();
         });
+
+        this.unsubscribe =
+            typeof result === 'function' ? (result as () => void) : null;
+    }
+
+    /** 显式退订（组件真被销毁时由运行时调用） */
+    dispose(): void {
+        if (!this.unsubscribe) return;
+
+        this.unsubscribe();
+        this.unsubscribe = null;
     }
 }
 
