@@ -2502,8 +2502,21 @@ class Generator {
 
         if (updates) {
             const test = names.map((name, index) => `${name} !== ${previous[index]}`).join(' || ');
+            /*
+             * 绑定值（`{ get, set, listen }`）不能按**引用**比较：
+             * 父组件每次 flush 都会重建这个对象，但如果父级压根只是
+             * `setProps(同一个 props)`（比如 `listen` 通知驱动的重算），
+             * 引用相同 → 判成"没变" → 子组件不刷新。
+             * 所以只要有 prop 是绑定值，就无条件重算一次。
+             */
+            const external =
+                "Object.values($props).some((v) => !!(v && typeof v === 'object' && typeof (v as any).get === 'function'))";
 
-            body.push(test ? `  if (${test}) { ${updates} }` : `  ${updates}`);
+            body.push(
+                test
+                    ? `  if (${external} || ${test}) { ${updates} }`
+                    : `  ${updates}`
+            );
         }
 
         // 既没有 props 也没有插槽，就不用给父组件留这个入口了

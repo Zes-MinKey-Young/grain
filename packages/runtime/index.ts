@@ -1821,9 +1821,52 @@ export function creText(value: () => unknown): Updater {
  *
  * 方法在原型上，每个组件实例只建一个空函数当载体。
  */
+/** 已经给哪些绑定值接过 `listen`（父级每次 flush 都会重建对象，避免重复订阅） */
+const wiredProps = new WeakSet<object>();
+
 class ShellImpl {
     current!: Updater;
     meta!: ComponentMeta;
+
+    /*
+     * 已经接过 `listen` 的绑定值（父级 flush 时会重建对象，这里去重）。
+     *
+     * 放模块级、不放类字段：这个"实例"是 `function(){}` + `setPrototypeOf` 造的，
+     * 类字段的初始化器根本不会跑（`this.wired` 会是 undefined）。
+     */
+
+    /**
+     * 给 props 里的**外部绑定值**（`external: true` 且带 `listen`）接线。
+     *
+     * 之前只有元素属性 / 插值上的绑定值会被 `listen` 驱动，组件 props 这条路径
+     * **从来没人调用 `listen`** —— 于是父级照样能推（编译期的 props 刷新），
+     * 但绑定值自己的通知（比如 `operationList` 的 `needsupdate`）到不了子组件，
+     * 表现就是"操作执行了、界面不动"。
+     *
+     * 这里把通知接到 `setProps(同一个 props)`：props 对象没变，但子组件的
+     * 模板会重跑一遍，`get()` 重新取值 —— 值仍然来自绑定值本身（唯一真相）。
+     */
+    private wireProps(): void {
+        const props = this.meta.props as Record<string, unknown> | null;
+
+        if (!props || typeof props !== 'object') return;
+
+        for (const key of Object.keys(props)) {
+            const value = props[key] as
+                | { get?: unknown; listen?: unknown }
+                | null;
+
+            if (!value || typeof value !== 'object') continue;
+            if (typeof value.get !== 'function') continue;
+            if (typeof value.listen !== 'function') continue;
+            if (wiredProps.has(value)) continue;
+
+            wiredProps.add(value);
+            (value.listen as (update: () => void) => unknown)(() => {
+                this.setProps(this.meta.props as Props);
+            });
+        }
+    }
 
     init(
         instance: Updater,
@@ -1868,6 +1911,9 @@ class ShellImpl {
         this.meta.children = nextChildren ?? null;
 
         this.current.setProps?.(nextProps, nextChildren as (() => unknown) | null);
+
+        // 每次推到新 props 都要重新接线（父级 flush 时会重建绑定值对象）
+        this.wireProps();
     }
 
 }
@@ -1889,6 +1935,9 @@ export function component(
     Object.setPrototypeOf(self, ShellImpl.prototype);
 
     self.init(instance, create, props, children);
+
+    // 首次挂载也要给 props 里的绑定值接线（之后每次 setProps 会再走一遍）
+    (self as unknown as { wireProps?: () => void }).wireProps?.();
 
     // onmount 不再是钩子：产物里它是一段普通代码，建完树直接跑（见 generate 的
     // `<script onmount>` 处理）—— 那时内容已经在目标位置了，跟 `<script>` 同一作用域
