@@ -297,6 +297,8 @@ interface PropsInfo {
     keep: Array<[number, number]>;
     /** 解构出来的变量：局部变量名 + 它在 props 上的键名 */
     names: Array<{ name: string; key: string }>;
+    /** 解构里出现过 `children`（它由 create 的第二个参数提供，得单独补一句） */
+    hasChildren: boolean;
 }
 
 function isChildren(property: unknown): boolean {
@@ -318,7 +320,13 @@ function findProps(script: Script | null): PropsInfo | null {
             if (init?.type !== 'CallExpression') continue;
             if (init.callee.type !== 'Identifier' || init.callee.name !== '$props') continue;
 
-            const info: PropsInfo = { call: init.range, id: null, keep: [], names: [] };
+            const info: PropsInfo = {
+                call: init.range,
+                id: null,
+                keep: [],
+                names: [],
+                hasChildren: false
+            };
 
             if (declarator.id.type === 'ObjectPattern') {
                 const kept = declarator.id.properties.filter(
@@ -327,6 +335,9 @@ function findProps(script: Script | null): PropsInfo | null {
 
                 info.id = declarator.id.range;
                 info.keep = kept.map((property: TSESTree.Node) => property.range);
+                info.hasChildren = declarator.id.properties.some((property) =>
+                    isChildren(property)
+                );
 
                 info.names = kept
                     .filter((property): property is TSESTree.Property => property.type === 'Property')
@@ -1591,6 +1602,20 @@ class Generator {
                     .join(', ');
 
                 edits.push({ start: props.id[0], end: props.id[1], text: `{${kept}}` });
+            }
+
+            /*
+             * `children` 是从解构里剔掉的（它由 `create(__props, __children)`
+             * 的第二个参数提供），但模板里那句 `{children}` / `{#if children}`
+             * 仍然以裸标识符出现 —— 不补这一句就是 `ReferenceError: children is not defined`
+             * （`Button.grain` 也有同样的坑，只是它没走过 children 分支）。
+             */
+            if (props.hasChildren) {
+                edits.push({
+                    start: props.call[1],
+                    end: props.call[1],
+                    text: '; let children = __children'
+                });
             }
         }
 
