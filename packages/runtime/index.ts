@@ -369,19 +369,6 @@ class ListImpl {
         return entry;
     }
 
-    /** 复用一个被 keepalive 留着的项：重绑值、刷新片段、放回原位 */
-    private reuse(entry: Entry, item: unknown, index: number): Entry {
-        entry.update(item, index, false);
-        entry.item = item;
-        entry.at = index;
-
-        if (this.options.key) this.byKey.set(entry.key, entry);
-
-        this.place(entry.nodes, null);
-
-        return entry;
-    }
-
     private setEmpty(on: boolean): void {
         if (on && this.empty.length === 0 && this.options.fallback) {
             // 过一遍 toNodes：fallback 里可能有静态文本（字符串），那不是节点
