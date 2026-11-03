@@ -3380,8 +3380,11 @@ class Generator {
             //
             // 引用 `__ifFrag$N` 是安全的：它虽然在本函数里声明，但生成的刷新调用
             // 都走 `Slot.outer` 映射回 if 块（`updateCalls` 不会直接发 `__ifFrag$N`）。
+            // 每个 if 块用**自己**的一组列表：嵌套 if 不能复用外层的数组，
+            // 否则内层切分支时会把外层分支里的 `creList` 一起 dispose 掉
+            //（表现：点一个无关的开关，同分支里 `{#for}` 那排按钮整排消失）
             const outerLists = this.branchLists;
-            const lists = outerLists ?? [];
+            const lists: string[] = [];
 
             this.branchLists = lists;
 
