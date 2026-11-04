@@ -564,15 +564,20 @@ function pushText(nodes: RawTemplateNode[], source: string, start: number, end: 
 
 // ---------------------------------------------------------------- 属性
 
-/** 绑定值里的键：`get:` / `set:` / `listen:`，以及简写的 `active` */
-const REGEX_BINDING_KEY = /^\s*(get|set|listen|active)\s*:/;
+/**
+ * 绑定值里的键：`get:` / `set:` / `listen:` / `unlisten:`，以及简写的 `active`。
+ *
+ * `unlisten` 是配套 `listen` 的清理函数：重新订阅之前、组件卸载时各调一次
+ *（`listen` 返回的函数也算同一件事，见 runtime 的 `BoundImpl`）。
+ */
+const REGEX_BINDING_KEY = /^\s*(get|set|listen|unlisten|active)\s*:/;
 const REGEX_BINDING_FLAG = /^\s*(active)\s*$/;
 /** 不带键名的 listen 简写：`listen(eventBus, eventName, guard)` */
 const REGEX_LISTEN_CALL = /^\s*listen\s*\(/;
 
 /** 一段文本是不是绑定值语法（不带花括号） */
 export const REGEX_BINDING_VALUE =
-    /^\s*(get|set|listen|active)\s*:|^\s*active\s*$|^\s*listen\s*\(/;
+    /^\s*(get|set|listen|unlisten|active)\s*:|^\s*active\s*$|^\s*listen\s*\(/;
 
 /** 裁剪出绑定值里一项的内容（去掉两端空白），做成一个待解析的片段 */
 function sliceItem(source: string, start: number, end: number): RawExpression {
@@ -611,6 +616,7 @@ export function readBindingValue(parser: Parser): RawBindingValue {
         get: null,
         set: null,
         listen: null,
+        unlisten: null,
         active: false
     };
 
@@ -635,7 +641,12 @@ export function readBindingValue(parser: Parser): RawBindingValue {
             // `listen(bus, "do", guard)`：连键名都不用写，整项就是 listen 的值
             binding.listen = sliceItem(source, itemStart, itemEnd);
         } else if (key) {
-            const name = key[1] as 'get' | 'set' | 'listen' | 'active';
+            const name = key[1] as
+                | 'get'
+                | 'set'
+                | 'listen'
+                | 'unlisten'
+                | 'active';
             // 值从冒号之后开始
             let from = itemStart + key[0].length;
             let to = itemEnd;

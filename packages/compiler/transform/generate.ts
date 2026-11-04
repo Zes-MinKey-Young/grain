@@ -1522,7 +1522,8 @@ class Generator {
         const members = [
             node.get ? `get: ${node.get}` : '',
             node.set ? `set: ${node.set}` : '',
-            node.listen ? `listen: ${node.listen}` : ''
+            node.listen ? `listen: ${node.listen}` : '',
+            node.unlisten ? `unlisten: ${node.unlisten}` : ''
         ].filter(Boolean);
 
         const code = [`const ${pair} = { ${members.join(', ')} };`];
@@ -2115,6 +2116,7 @@ class Generator {
             ];
 
             if (node.set) parts.push(`set: ${stripUntrack(node.set)}`);
+            if (node.unlisten) parts.push(`unlisten: ${stripUntrack(node.unlisten)}`);
             if (node.active) parts.push('active: true');
 
             if (node.listen) {
@@ -2923,6 +2925,10 @@ class Generator {
             }
 
             parts.push(`listen: ${this.listenSource(binding.listen.content)}`);
+
+            if (binding.unlisten)
+                parts.push(`unlisten: ${this.getterSource(binding.unlisten.content)}`);
+
             if (binding.active) parts.push('active: true');
 
             return { code: `${name}: { ${parts.join(', ')} }`, slot: false };
@@ -2951,6 +2957,8 @@ class Generator {
         const parts = ['external: true', `get: ${getter}`, `set: ${setter}`];
 
         if (binding.listen) parts.push(`listen: ${this.listenSource(binding.listen.content)}`);
+        if (binding.unlisten)
+            parts.push(`unlisten: ${this.getterSource(binding.unlisten.content)}`);
         if (binding.active) parts.push('active: true');
 
         // get 读了哪些变量 -> 那些变量变化时精确重跑这个 getter
@@ -3313,18 +3321,28 @@ class Generator {
     /**
      * 单向绑定：普通属性 / 模板插值用的绑定值（`{ get: ..., listen: ... }`）。
      *
-     * 产物是 `creBound(render, listen)`：render 给出值（不给就是"值由 listen 推"），
-     * listen 决定什么时候重跑——编译期不需要知道依赖是什么，所以跨模块的 store
-     * 也能驱动它。跟 `bind:` 的区别是不往回写。
+     * 产物是 `creBound(render, listen, unlisten)`：render 给出值（不给就是"值由
+     * listen 推"），listen 决定什么时候重跑——编译期不需要知道依赖是什么，所以
+     * 跨模块的 store 也能驱动它。跟 `bind:` 的区别是不往回写。
+     *
+     * `unlisten` 是配套的清理函数：重新订阅之前、组件卸载时各执行一次。
      */
     private boundSource(binding: BindingValue): string {
         const getter = binding.get ?? binding.expression;
         const render = getter ? this.getterSource(getter.content) : 'null';
         const listen = binding.listen ? this.listenSource(binding.listen.content) : null;
+        const unlisten = binding.unlisten
+            ? this.getterSource(binding.unlisten.content)
+            : null;
 
         this.needsBound = true;
 
-        return `creBound(${render}${listen ? `, ${listen}` : ''})`;
+        const args = [render];
+
+        if (listen || unlisten) args.push(listen ?? 'undefined');
+        if (unlisten) args.push(unlisten);
+
+        return `creBound(${args.join(', ')})`;
     }
 
     /** 语句锚点（sourcemap 用） */

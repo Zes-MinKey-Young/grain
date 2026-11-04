@@ -166,6 +166,7 @@ function readNode(
     const get = binding.get ?? expression;
     const set = binding.set;
     const listen = binding.listen;
+    const unlisten = binding.unlisten;
 
     if (!get && !listen) {
         throw new ParseError(
@@ -186,6 +187,7 @@ function readNode(
         get: get === expression && expression ? `() => (${sourceOf(expression)})` : sourceOf(get),
         set: sourceOf(set),
         listen: sourceOf(listen),
+        unlisten: sourceOf(unlisten),
         active: binding.active
     };
 }

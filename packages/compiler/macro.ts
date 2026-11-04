@@ -48,7 +48,7 @@ export interface MacroReparse {
 }
 
 /** 绑定值里的键，顺序跟 `readBindingValue` 认的一致 */
-const BINDING_KEYS = ['expression', 'get', 'set', 'listen'] as const;
+const BINDING_KEYS = ['expression', 'get', 'set', 'listen', 'unlisten'] as const;
 
 /**
  * 内置 runes。
@@ -523,6 +523,7 @@ function bindingFromText(
         get: null,
         set: null,
         listen: null,
+        unlisten: null,
         active: raw.active
     };
 
@@ -586,6 +587,7 @@ function realizeValue(
             get: null,
             set: null,
             listen: null,
+            unlisten: null,
             active: source.active
         };
 

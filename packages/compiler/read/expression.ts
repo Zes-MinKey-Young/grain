@@ -62,7 +62,7 @@ function isBinding(value: RawAttributeValue): value is RawBindingValue {
 
 /** 绑定值里的各项（`get` / `set` / `listen` / 变量）分别用 TS 解析 */
 function parseBinding(binding: RawBindingValue, masked: string, label: string): void {
-    for (const key of ['expression', 'get', 'set', 'listen'] as const) {
+    for (const key of ['expression', 'get', 'set', 'listen', 'unlisten'] as const) {
         const item = binding[key];
 
         if (item) (item as Expression).content = parseSnippet(item, masked, `the ${key} of ${label}`);

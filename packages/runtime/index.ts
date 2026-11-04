@@ -1068,6 +1068,8 @@ export function guard(refresh: (...args: never[]) => unknown, context?: string):
 export interface Bound {
     (): unknown;
     listen?: (update: () => void) => void;
+    /** 重新订阅之前 / 卸载时执行的清理（和 `listen` 配套） */
+    unlisten?: () => void;
 }
 
 /**
@@ -1087,13 +1089,39 @@ class BoundImpl {
     /** `listen` 返回的取消订阅函数（重新 listen 前先调它，避免重复订阅） */
     private unsubscribe: (() => void) | null = null;
 
+    /** 绑定值里写的 `unlisten`（和 `listen` 配套的清理函数） */
+    private cleanup: (() => void) | null = null;
+
     init(
         render?: (() => unknown) | null,
-        listen?: (update: (value?: unknown) => void) => unknown
+        listen?: (update: (value?: unknown) => void) => unknown,
+        unlisten?: (() => void) | null
     ): void {
         this.render = render ?? null;
         this.source = listen ?? null;
+        this.cleanup = unlisten ?? null;
         this.current = undefined;
+    }
+
+    /** 已经订阅过（用来区分"第一次 listen"和"重新 listen"） */
+    private subscribed = false;
+
+    /** 退订 + 执行 `unlisten`（顺序：先把订阅摘掉，再跑用户自己的清理） */
+    private teardown(): void {
+        this.subscribed = false;
+
+        if (this.unsubscribe) {
+            this.unsubscribe();
+            this.unsubscribe = null;
+        }
+
+        if (!this.cleanup) return;
+
+        try {
+            this.cleanup();
+        } catch {
+            // 清理函数自己抛错不该阻断卸载流程
+        }
     }
 
     /** 取值：给了 render 就由它算，否则用 listener 推来的那个值 */
@@ -1111,10 +1139,10 @@ class BoundImpl {
     listen(update: () => void): void {
         if (!this.source) return;
 
-        if (this.unsubscribe) {
-            this.unsubscribe();
-            this.unsubscribe = null;
-        }
+        // 先清上一次：订阅器 + 用户写的 `unlisten`。第一次订阅时没有"上一次"，跳过
+        if (this.subscribed) this.teardown();
+
+        this.subscribed = true;
 
         const result = this.source((value) => {
             if (value !== undefined) this.current = value;
@@ -1128,10 +1156,7 @@ class BoundImpl {
 
     /** 显式退订（组件真被销毁时由运行时调用） */
     dispose(): void {
-        if (!this.unsubscribe) return;
-
-        this.unsubscribe();
-        this.unsubscribe = null;
+        this.teardown();
     }
 }
 
@@ -1143,13 +1168,14 @@ const BOUND_HANDLER: ProxyHandler<BoundImpl> = {
 
 export function creBound(
     render?: (() => unknown) | null,
-    listen?: (update: (value?: unknown) => void) => void
+    listen?: (update: (value?: unknown) => void) => void,
+    unlisten?: (() => void) | null
 ): Bound {
     const self = function () {} as unknown as BoundImpl;
 
     Object.setPrototypeOf(self, BoundImpl.prototype);
 
-    self.init(render, listen);
+    self.init(render, listen, unlisten);
 
     return new Proxy(self, BOUND_HANDLER) as unknown as Bound;
 }

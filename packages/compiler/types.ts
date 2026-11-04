@@ -50,6 +50,8 @@ export interface RawBindingValue {
     get: RawExpression | null;
     set: RawExpression | null;
     listen: RawExpression | null;
+    /** 配套 `listen` 的清理函数：重新订阅前 / 卸载时执行 */
+    unlisten: RawExpression | null;
     /** 写了 `active`（简写）或者 `active: true` */
     active: boolean;
 }
@@ -60,6 +62,7 @@ export interface BindingValue extends Omit<RawBindingValue, 'expression' | 'get'
     get: Expression | null;
     set: Expression | null;
     listen: Expression | null;
+    unlisten: Expression | null;
 }
 
 /**
@@ -330,6 +333,8 @@ export interface NodeDecl {
     set: string | null;
     /** `listen` 的源码 */
     listen: string | null;
+    /** `unlisten` 的源码：重新订阅前 / 卸载时执行 */
+    unlisten: string | null;
     active: boolean;
 }
 
