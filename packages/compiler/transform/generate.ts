@@ -1071,6 +1071,10 @@ class Generator {
     private counter = 0;
     private wrapperCounter = 0;
     private prevCounter = 0;
+    /** 当前 `{#if}` 分支里创建的组件 shell（切走时一起 dispose） */
+    private branchShells: string[] | null = null;
+    /** 当前分支里嵌套 `{#if}` 的清理函数要 push 到哪个数组（外层作用域的变量名） */
+    private branchTearDowns: string | null = null;
     private rootName = 'update$0';
     /** `$bindable` 声明的双向绑定 prop */
     private bindables: BindableInfo[] = [];
@@ -2744,6 +2748,10 @@ class Generator {
             });`
         );
 
+        // 在 `{#if}` 分支里建的组件：分支切走时要一起 dispose（退订 listen、
+        // 让组件内部清理）。不登记的话旧实例会一直挂在事件总线上。
+        if (this.branchShells) this.branchShells.push(name);
+
         // 没有依赖（或不在能注册片段的上下文里）：建一次就完事
         if (deps.size === 0 || !owner) return [name];
 
@@ -3440,9 +3448,17 @@ class Generator {
             // 否则内层切分支时会把外层分支里的 `creList` 一起 dispose 掉
             //（表现：点一个无关的开关，同分支里 `{#for}` 那排按钮整排消失）
             const outerLists = this.branchLists;
+            const outerShells = this.branchShells;
+            const outerTearDowns = this.branchTearDowns;
             const lists: string[] = [];
+            const shells: string[] = [];
+            // 嵌套 `{#if}` 的清理函数会 push 到这个数组里（它在**本分支作用域**，
+            // 所以内层能在自己的 IIFE 里把 `__ifTearDown$N` 交出来）
+            const subs = `__ifSubs$${this.counter++}`;
 
             this.branchLists = lists;
+            this.branchShells = shells;
+            this.branchTearDowns = subs;
 
             let captured: [string[], string[]];
 
@@ -3450,23 +3466,32 @@ class Generator {
                 captured = this.capture(() => this.children(children, frag), false);
             } finally {
                 this.branchLists = outerLists;
+                this.branchShells = outerShells;
+                this.branchTearDowns = outerTearDowns;
             }
 
             const [items, statements] = captured;
 
             const body = statements.length > 0 ? `${statements.join('\n')}\n` : '';
+            const cleanups = [
+                ...lists.map((list) => `${list}?.dispose?.();`),
+                ...shells.map((shell) => `${shell}?.dispose?.();`),
+                `${subs}.forEach((tearDown) => tearDown?.());`
+            ].join(' ');
 
             branches.push({ test, render, keepalive: isKeepalive(children) });
 
             return [
                 `    const ${render} = () => {`,
+                // 必须在 statements 之前：内层 IIFE 执行时就会往里 push
+                `        const ${subs} = [];`,
                 ...(body ? body.split('\n').map((line) => (line ? `        ${line}` : line)) : []),
                 `        const ${frag} = creFragment([${items.join(', ')}]);`,
                 `        return {`,
                 `            frag: ${frag},`,
                 `            nodes: Array.from(${frag}.el.childNodes),`,
-                // 分支被切走时把这一支里的列表全部报废
-                `            dispose: () => { ${lists.map((list) => `${list}?.dispose?.();`).join(' ')} }`,
+                // 分支被切走时把这一支**真正**销毁：列表、组件、嵌套块
+                `            dispose: () => { ${cleanups} }`,
                 `        };`,
                 '    };'
             ].join('\n');
@@ -3499,6 +3524,10 @@ class Generator {
             })
             .join(' ');
 
+        const tearDown = `__ifTearDown$${this.counter++}`;
+        // 外层分支的清理数组：内层 IIFE 里把 tearDown 交出去，外层切走时一起调
+        const outerSubs = this.branchTearDowns;
+
         return [
             '(() => {',
             ...renders,
@@ -3507,17 +3536,22 @@ class Generator {
             // 写了 grain:keepalive 的分支切走时不销毁
             `    const __keepalive$ = [${branches.map((branch) => String(branch.keepalive)).join(', ')}];`,
             '    let __prevWhich = -1;',
+            `    const ${tearDown} = () => {`,
+            '        if (__prevWhich >= 0 && !__keepalive$[__prevWhich]) {',
+            `            ${cache}[__prevWhich]?.dispose?.();`,
+            `            ${cache}[__prevWhich] = undefined;`,
+            '        }',
+            '        __prevWhich = -1;',
+            '    };',
+            ...(outerSubs ? [`    ${outerSubs}.push(${tearDown});`] : []),
             '    return () => {',
             '        let __which = -1;',
             `        ${choose}`,
             '        if (__which < 0) return [];',
-            // 换了分支：默认像 Svelte 那样**销毁**上一支（`dispose()` 掉分支里的列表，
+            // 换了分支：默认像 Svelte 那样**销毁**上一支（dispose 列表 / 组件 / 嵌套块，
             // 再把缓存项清空，下次切回来重建）；只有写了 `grain:keepalive` 的分支例外。
             '        if (__which !== __prevWhich) {',
-            '            if (__prevWhich >= 0 && !__keepalive$[__prevWhich]) {',
-            `                ${cache}[__prevWhich]?.dispose?.();`,
-            `                ${cache}[__prevWhich] = undefined;`,
-            '            }',
+            `            ${tearDown}();`,
             '            __prevWhich = __which;',
             '        }',
             `        const __entry = ${cache}[__which] ??= __renders$[__which]();`,

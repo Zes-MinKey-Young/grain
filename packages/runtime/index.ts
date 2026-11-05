@@ -1872,10 +1872,21 @@ class ShellImpl {
      * 这里把通知接到 `setProps(同一个 props)`：props 对象没变，但子组件的
      * 模板会重跑一遍，`get()` 重新取值 —— 值仍然来自绑定值本身（唯一真相）。
      */
+    /**
+     * 每个 prop 当前的绑定对象 + 它的退订函数。
+     *
+     * 父级每次 flush 都会**重建**绑定对象，所以不能只靠 `wiredProps` 去重：
+     * 换了对象就得把旧的退掉，否则事件总线上越堆越多（组件被 `{#if}` 切走
+     * 之后更是永远不退）。`dispose()` 时统一清空。
+     */
+    wires!: Map<string, { value: object; off: () => void }>;
+
     private wireProps(): void {
         const props = this.meta.props as Record<string, unknown> | null;
 
         if (!props || typeof props !== 'object') return;
+
+        const seen = new Set<string>();
 
         for (const key of Object.keys(props)) {
             const value = props[key] as
@@ -1885,13 +1896,56 @@ class ShellImpl {
             if (!value || typeof value !== 'object') continue;
             if (typeof value.get !== 'function') continue;
             if (typeof value.listen !== 'function') continue;
-            if (wiredProps.has(value)) continue;
 
-            wiredProps.add(value);
-            (value.listen as (update: () => void) => unknown)(() => {
-                this.setProps(this.meta.props as Props);
+            seen.add(key);
+
+            const prev = this.wires.get(key);
+
+            // 同一个对象：已经订过，不重复订
+            if (prev && prev.value === value) continue;
+
+            // 换对象了：先退订旧的
+            if (prev) prev.off();
+
+            const off = (value.listen as (update: () => void) => unknown)(
+                () => {
+                    this.setProps(this.meta.props as Props);
+                }
+            );
+
+            this.wires.set(key, {
+                value,
+                off: typeof off === 'function' ? (off as () => void) : () => {}
             });
         }
+
+        // 已经不存在的 prop（比如切到另一种分支的 props 集合）：退掉
+        for (const [key, entry] of [...this.wires]) {
+            if (seen.has(key)) continue;
+
+            entry.off();
+            this.wires.delete(key);
+        }
+    }
+
+    /**
+     * 销毁：退订所有 props 的 `listen`，再让内部实例自己清理。
+     *
+     * `{#if}` 换分支时运行时会调这个 —— 不销毁的话旧分支的组件会一直在
+     * 事件总线上被通知，命令式挂的 DOM（canvas 之类）也永远留着。
+     */
+    dispose(): void {
+        for (const [, entry] of this.wires) {
+            try {
+                entry.off();
+            } catch {
+                // 退订失败不影响其它清理
+            }
+        }
+
+        this.wires.clear();
+
+        (this.current as unknown as { dispose?: () => void })?.dispose?.();
     }
 
     init(
@@ -1901,6 +1955,10 @@ class ShellImpl {
         children: unknown
     ): void {
         this.current = instance;
+
+        // 类字段初始化器不会跑（实例是 function(){} + setPrototypeOf 造的），
+        // 必须在 init 里建
+        this.wires = new Map();
 
         const self = this;
 
