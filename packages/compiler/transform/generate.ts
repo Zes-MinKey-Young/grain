@@ -3473,10 +3473,22 @@ class Generator {
             const [items, statements] = captured;
 
             const body = statements.length > 0 ? `${statements.join('\n')}\n` : '';
+            // 用两个注释节点圈出这一支的范围。分支内部的 `{#if}` 换过节点之后，
+            // `nodes` 快照就过期了（里面还是创建时那几个），切走时按快照删会漏。
+            const startAnchor = `__ifStart$${this.counter++}`;
+            const endAnchor = `__ifEnd$${this.counter++}`;
             const cleanups = [
                 ...lists.map((list) => `${list}?.dispose?.();`),
                 ...shells.map((shell) => `${shell}?.dispose?.();`),
-                `${subs}.forEach((tearDown) => tearDown?.());`
+                `${subs}.forEach((tearDown) => tearDown?.());`,
+                // 按 anchor 范围删：不管这期间内部换过多少次节点，范围都是准的
+                `let __node = ${startAnchor};`,
+                'while (__node) {',
+                '    const __next = __node.nextSibling;',
+                '    __node.parentNode?.removeChild(__node);',
+                `    if (__node === ${endAnchor}) break;`,
+                '    __node = __next;',
+                '}'
             ].join(' ');
 
             branches.push({ test, render, keepalive: isKeepalive(children) });
@@ -3486,11 +3498,20 @@ class Generator {
                 // 必须在 statements 之前：内层 IIFE 执行时就会往里 push
                 `        const ${subs} = [];`,
                 ...(body ? body.split('\n').map((line) => (line ? `        ${line}` : line)) : []),
+                // 先建内容：子组件是 **append 到 fragment 末尾** 的（运行时
+                // buildChildren 里 `before: null`），先把 anchor 放进去的话它们
+                // 会跑到 `end` 之后，范围就圈不住。建完再把 start 插最前、end 追末尾。
                 `        const ${frag} = creFragment([${items.join(', ')}]);`,
+                `        const ${startAnchor} = document.createComment("if");`,
+                `        const ${endAnchor} = document.createComment("/if");`,
+                `        ${frag}.el.insertBefore(${startAnchor}, ${frag}.el.firstChild);`,
+                `        ${frag}.el.appendChild(${endAnchor});`,
                 `        return {`,
                 `            frag: ${frag},`,
                 `            nodes: Array.from(${frag}.el.childNodes),`,
-                // 分支被切走时把这一支**真正**销毁：列表、组件、嵌套块
+                `            start: ${startAnchor},`,
+                `            end: ${endAnchor},`,
+                // 分支被切走时把这一支**真正**销毁：列表、组件、嵌套块、按范围删节点
                 `            dispose: () => { ${cleanups} }`,
                 `        };`,
                 '    };'
@@ -3564,7 +3585,18 @@ class Generator {
             `        const __entry = ${cache}[__which] ??= __renders$[__which]();`,
             // 分支已经建过：重跑 fragment 的子闭包（插值刷新），节点不重建
             '        __entry.frag();',
-            '        return __entry.nodes;',
+            // 返回**当前真实**的节点范围（start..end）。
+            // 不能用创建时的 `__entry.nodes` 快照：分支内部还有 `{#if}` 的话，
+            // 它换过节点之后快照就过期了，父级 slot 按快照删会删到已脱离文档的
+            // 旧节点，当前这批反而留下（切表达式后 EasingBox 删不掉就是这么来的）。
+            '        const __nodes = [];',
+            '        let __walk = __entry.start;',
+            '        while (__walk) {',
+            '            __nodes.push(__walk);',
+            '            if (__walk === __entry.end) break;',
+            '            __walk = __walk.nextSibling;',
+            '        }',
+            '        return __nodes;',
             '    };',
             '})()'
         ].join('\n');
