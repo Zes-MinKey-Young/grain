@@ -7,17 +7,15 @@ import { join } from 'node:path';
 import { compile } from '..';
 
 /**
- * `{#if}` 里的组件**实例会被复用**：分支关掉再打开，拿到的是同一个组件，
- * 它内部 `$state` 的值还在。
+ * `{#if}` 关掉之后再打开，分支里的组件必须**重建**（内部 `$state` 归零）。
  *
- * 这条不是"bug"，而是运行时对分支节点做缓存的结果。但它是很多线上问题的根源：
+ * 以前这里是"复用"：条件变假时 `__which < 0` 直接 `return []` 早退，teardown 没跑，
+ * `__prevWhich` 还停在旧编号上、缓存项也没丢。于是
  *
- *   · 底部面板第二次打开只剩凸起 —— `SheetShell` 的 `closing` 还留着 true，
- *     `.closing` 的 `forwards` 动画把面板停在屏幕外；
- *   · 第二次点 `i` 打不开 —— 组件以为"已经打开过"，初始化逻辑没重跑。
+ *   · 组件 / 订阅 / `{#for}` 列表全都不 dispose —— 关掉底部面板后整棵树回收不掉
+ *   · 下次条件成立时 `__which === __prevWhich`，直接拿旧实例（状态是上次的）
  *
- * 所以用测试把它钉住：**组件不能假设自己每次挂载都是全新的**。
- * 真要做"每次重置"，得在关闭路径上主动复位（或者让分支不缓存）。
+ * 现在的语义和 Svelte 一致：切走销毁，切回来重建；想留着状态就用 `grain:keepalive`。
  */
 
 const runtimePath = join(import.meta.dir, '..', '..', 'runtime', 'index.ts');
@@ -47,14 +45,14 @@ const build = async (source: string, name: string): Promise<string> => {
     return file;
 };
 
-it('{#if} 关掉再打开，组件内部状态还在（实例被复用）', async () => {
+it('{#if} 关掉再打开，组件是新建的（内部状态重置）', async () => {
     const childPath = await build(
         `<script>
     let count = $state(0);
 </script>
 
 <button class="inc" onclick={() => (count += 1)}>{count}</button>`,
-        'reuse-child',
+        'rebuild-child',
     );
 
     const parentPath = await build(
@@ -68,7 +66,7 @@ it('{#if} 关掉再打开，组件内部状态还在（实例被复用）', asyn
 {#if open}
     <Child />
 {/if}`,
-        'reuse-parent',
+        'rebuild-parent',
     );
 
     const module = await import(parentPath);
@@ -83,16 +81,19 @@ it('{#if} 关掉再打开，组件内部状态还在（实例被复用）', asyn
     inc.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     inc.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
-    expect(document.querySelector('.inc')).toBeTruthy();
+    expect(target.querySelector('.inc')).toBeTruthy();
 
     // 关掉分支
     toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
+    // 分支内容应该已经从 DOM 上摘掉了
+    expect(target.querySelector('.inc')).toBeFalsy();
+
     // 再打开
     toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
-    const again = document.querySelector('.inc') as HTMLElement;
+    const again = target.querySelector('.inc') as HTMLElement;
 
-    // 关键断言：内部计数没有被重置 —— 说明用的是同一个实例
-    expect(again.textContent).toBe('2');
+    // 关键断言：内部计数归零 —— 说明是新建的实例，不是复用
+    expect(again.textContent).toBe('0');
 });

@@ -3547,7 +3547,14 @@ class Generator {
             '    return () => {',
             '        let __which = -1;',
             `        ${choose}`,
-            '        if (__which < 0) return [];',
+            // 一支都不命中（典型的 `{#if flag}` + flag=false）也必须先销毁上一支：
+            // 早退的话 `__prevWhich` 还停在旧的编号上、缓存项也留着，于是
+            //   · 组件 / 订阅 / `{#for}` 列表全都不 dispose（关掉面板后整棵树回收不掉）
+            //   · 下次条件再成立时 `__which === __prevWhich`，直接复用旧实例（不是重建）
+            '        if (__which < 0) {',
+            `            ${tearDown}();`,
+            '            return [];',
+            '        }',
             // 换了分支：默认像 Svelte 那样**销毁**上一支（dispose 列表 / 组件 / 嵌套块，
             // 再把缓存项清空，下次切回来重建）；只有写了 `grain:keepalive` 的分支例外。
             '        if (__which !== __prevWhich) {',

@@ -32,6 +32,22 @@ it('disposes the lists of the branch being left behind', () => {
     expect(js).toMatch(/__ifCache\$\d+\[__prevWhich\] = undefined/);
 });
 
+it('no branch matches 时也要 teardown', () => {
+    // `{#if flag}` + flag=false：`__which` 是 -1，早退会让上一支既不 dispose、
+    // 缓存项也不清 —— 关掉的面板整棵树就这么留着，下次打开还复用旧实例
+    const js = compile(
+        `<script>
+    let open = $state(true);
+</script>
+{#if open}
+    <p>content</p>
+{/if}`,
+        { filename: 'IfNoBranch.grain' }
+    ).js;
+
+    expect(js).toMatch(/if \(__which < 0\) \{\s*__ifTearDown\$\d+\(\);\s*return \[\];\s*\}/);
+});
+
 it('does not emit dispose plumbing for branchless components', () => {
     const js = compile('<p>hello</p>', { filename: 'Plain.grain' }).js;
 
