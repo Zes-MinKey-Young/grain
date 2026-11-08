@@ -222,10 +222,20 @@ interface PendingWrapper {
      * 所以先在 `render$X` 里放个占位符，`wrapperStatements()` 再填回去。
      */
     row?: number;
+    /**
+     * 生成好的定义源码。
+     *
+     * 缓存起来是因为它**只能算一次**（`updateCalls` / `mutationCalls` / `guardChanges`
+     * 都会改计数器、登记 edit），而 `wrapperStatements()` 之后 `this.wrappers`
+     * 还会增长（`{#if}` 分支里的 `{#for}` 稍后才生成）—— 补填时要用同一份代码。
+     */
+    code?: string;
 }
 
 /** `render$X` 里给"行内事件处理器"留的位置，最后替换成真正的定义 */
 const ROW_PLACEHOLDER = /\/\*@row:(\d+)\*\//;
+/** 同一个 statements 元素里可能有多行、多个占位符，替换要全走一遍 */
+const ROW_PLACEHOLDER_ALL = /\/\*@row:(\d+)\*\//g;
 
 function rowPlaceholder(id: number): string {
     return `/*@row:${id}*/`;
@@ -2227,7 +2237,7 @@ class Generator {
         const byRow = new Map<number, string[]>();
 
         for (const wrapper of this.wrappers) {
-            const code = this.wrapperCode(wrapper);
+            const code = (wrapper.code ??= this.wrapperCode(wrapper));
 
             if (wrapper.row === undefined) output.push(code);
             else {
@@ -2239,9 +2249,7 @@ class Generator {
         }
 
         // 行内处理器的位置还不能保证都生成完了（`{:else}` 分支里的 `{#for}` 语句
-        // 是在之后才合并进 `this.statements` 的），先缓存，最后一趟再补
-        for (const [id, lines] of byRow) this.pendingRows.set(id, lines);
-
+        // 是在之后才合并进 `this.statements` 的），先填一轮，最后一趟再补
         this.flushRowWrappers();
 
         return output;
@@ -2256,9 +2264,26 @@ class Generator {
      * 第二次在模板语句即将插入 `instance` 之前调（见 `generate()`）。
      */
     private flushRowWrappers(): void {
-        if (this.pendingRows.size === 0) return;
+        // 每次都从 `this.wrappers` 重新分组，而不是用 `wrapperStatements()` 时的
+        // 快照：`{#if}` 分支里的 `{#for}` 是稍后才生成的，那时候快照里没有它们，
+        // 占位符就会被替换成空串 —— handler 定义丢掉，产物里留下悬空的
+        // `__handler$N`（点了 `ReferenceError`）。
+        //
+        // `wrapper.code` 是缓存的，重复调用不会重复生成（那边有副作用）。
+        const byRow = new Map<number, string[]>();
 
-        this.fillRowWrappers(this.pendingRows);
+        for (const wrapper of this.wrappers) {
+            if (wrapper.row === undefined) continue;
+
+            const group = byRow.get(wrapper.row) ?? [];
+
+            group.push((wrapper.code ??= this.wrapperCode(wrapper)).trimStart());
+            byRow.set(wrapper.row, group);
+        }
+
+        // 不能因为「没有待填的 handler」就早退：占位符也可能是**没有事件**的
+        // `{#for}` 留下的，不一起清掉就会在产物里留下 `/*@row:N*/` 注释
+        this.fillRowWrappers(byRow);
     }
 
     /**
@@ -2274,12 +2299,15 @@ class Generator {
 
             if (!ROW_PLACEHOLDER.test(line)) continue;
 
-            this.statements[index] = line.replace(ROW_PLACEHOLDER, (_whole, id: string) => {
-                const group = byRow.get(Number(id));
+            this.statements[index] = line.replace(
+                ROW_PLACEHOLDER_ALL,
+                (_whole, id: string) => {
+                    const group = byRow.get(Number(id));
 
-                // 缩进跟着 render 体内那一层（每个定义一行，防止一行太长）
-                return group ? group.join('\n  ') : '';
-            });
+                    // 缩进跟着 render 体内那一层（每个定义一行，防止一行太长）
+                    return group ? group.join('\n  ') : '';
+                }
+            );
         }
     }
 
