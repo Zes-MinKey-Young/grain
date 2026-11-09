@@ -4336,6 +4336,20 @@ class Generator {
                 const lists = listsOf(callee.object.name);
                 if (lists.length === 0) return;
 
+                const keyed = KEYED_MUTATIONS.has(method);
+                const listed = LIST_MUTATIONS.has(method);
+
+                /*
+                 * 只读方法（`filter` / `map` / `find` …）既不产生精确刷新调用，
+                 * 也不该碰它的参数。
+                 *
+                 * 之前 `args` 在方法判断**之前**就算好了：`items.filter(cb)` 的
+                 * 回调会被 `reuse()` 提取成 `const __value$N = cb` 插到语句外面，
+                 * 原位置留下 `items.filter()` —— 轻则语义错（全删），重则产物
+                 * 语法错误（`Illegal return statement`）。
+                 */
+                if (!keyed && !listed) return;
+
                 const args = child.arguments
                     .filter((arg) => arg.type !== 'SpreadElement')
                     .map((arg) => reuse(this.slice(arg.range), arg.range, parent))
@@ -4343,7 +4357,7 @@ class Generator {
 
                 for (const list of lists) {
                     // Map / Set：按一个键就能定位到某一项
-                    if (KEYED_MUTATIONS.has(method)) {
+                    if (keyed) {
                         // 没有 `with key = ...` 就说不清是哪一项，退回整块比对
                         if (!this.forKeyed.has(list)) continue;
 
