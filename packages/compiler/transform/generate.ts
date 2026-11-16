@@ -2408,6 +2408,60 @@ class Generator {
      * `plain` 为 false（写入里有 `arr.push(v)` 之类）时不加比较 ——
      * 那种写法变量本身不会变，加了就永远不刷新了。
      */
+    /**
+     * 把函数体里对 `$node` 变量的写入改写成走 setter。
+     *
+     * `nodeWrites()` 只遍历 **`<script>` 里的语句**，模板里 `bind:` 的 setter
+     *（`__bind$N`）走的是 `guardChanges`，那边原来只加刷新、不改写 ——
+     * 于是 `divisorNode = Number(raw)` 只是改了普通变量，`$node` 的 `set`
+     * 从来没被调用过（外层的 `applyXxx` 也就不会执行）。
+     *
+     * ```js
+     * shown = 'x';   // ->  shown = __node$1.set('x');
+     * ```
+     */
+    private rewriteNodeWrites(source: string): string {
+        if (this.nodePairs.size === 0) return source;
+
+        let out = source;
+
+        for (const [name, entry] of this.nodePairs) {
+            if (!entry.set) continue;
+
+            /*
+             * 只认**语句开头**的「标识符 = 右值」：
+             *   · `(^|[;{}\n])(\s*)` —— 前面必须是语句边界，避开
+             *     `const node = $node(...)` 的声明（那里前面是 `const `）
+             *     和 `__prev = node` 这种右值（前面是 `= `）；
+             *   · `(?![=])` 排除 `===`；
+             *   · 右值截到 `;` 或行尾（`bind:` 的 setter 体通常就一句赋值）。
+             */
+            const pattern = new RegExp(
+                `(^|[;{}\\n])([ \\t]*)${name}\\s*=(?![=])\\s*([^;\\n]+)`,
+                'g'
+            );
+
+            out = out.replace(
+                pattern,
+                (
+                    match: string,
+                    prefix: string,
+                    indent: string,
+                    value: string
+                ) => {
+                    const trimmed = value.trim();
+
+                    // 已经改写过就别再包一层（同一个 setter 会跑多遍）
+                    if (trimmed.startsWith(`${entry.pair}.set(`)) return match;
+
+                    return `${prefix}${indent}${name} = ${entry.pair}.set(${trimmed})`;
+                }
+            );
+        }
+
+        return out;
+    }
+
     private guardChanges(
         names: string[],
         updates: string,
@@ -2950,8 +3004,13 @@ class Generator {
                 // 刷新依赖 set 自己写了哪些 state，其余刷新全靠 listener 那次 update
                 this.pendingBinds.push({
                     name: setterName,
+                    /*
+                     * `$node` 的写入改写放在 `guardChanges` **之后**：
+                     * 它内部按 `flushPoints`（原始 body 的偏移）插刷新，
+                     * 先改长度会让偏移全错位、产物被切碎。
+                     */
                     render: (updates, names) =>
-                        `(${written.param}) => { ${this.guardChanges(names, updates, written.plain, written.body)} return ${written.param}; }`,
+                        `(${written.param}) => { ${this.rewriteNodeWrites(this.guardChanges(names, updates, written.plain, written.body))} return ${written.param}; }`,
                     writes: written.writes
                 });
 
@@ -2985,8 +3044,9 @@ class Generator {
         this.pendingBinds.push({
             name: setter,
             // setter 把最终值返回：子组件 `x = binding.set(v)` 拿到的就是父组件的值
+            // （`$node` 的写入改写在 `guardChanges` 之后，理由同上）
             render: (updates, names) =>
-                `(${written.param}) => { ${this.guardChanges(names, updates, written.plain, written.body)} return (${getter})(); }`,
+                `(${written.param}) => { ${this.rewriteNodeWrites(this.guardChanges(names, updates, written.plain, written.body))} return (${getter})(); }`,
             writes: written.writes
         });
 
