@@ -1431,6 +1431,24 @@ function createElementFor(tag: string, parent: Node | null): Element {
 }
 
 function readProp(el: Element, name: string): unknown {
+    /*
+     * `<input type="number">` 的 `value` 始终是字符串，直接回传给 `bind:value`
+     * 会让 `node = Number(raw)` 那类代码拿到 `"5"`。
+     *
+     * 这里按控件类型给出**原生类型**：number → number（空值 `NaN`）。
+     */
+    if (name === 'value' && el.tagName === 'INPUT') {
+        const input = el as HTMLInputElement;
+
+        // 不用 `instanceof HTMLInputElement`：Node 里（测试 / SSR）没有那个全局类
+        if (
+            (input.type === 'number' || input.type === 'range') &&
+            typeof input.valueAsNumber === 'number'
+        ) {
+            return input.valueAsNumber;
+        }
+    }
+
     return name in el ? (el as unknown as Record<string, unknown>)[name] : el.getAttribute(name);
 }
 
