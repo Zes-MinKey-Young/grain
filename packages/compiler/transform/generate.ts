@@ -3726,10 +3726,23 @@ class Generator {
         let inner: string[];
         let innerStatements: string[];
 
+        /*
+         * 行内建的组件**不能**进外层 `{#if}` 分支的清理列表。
+         *
+         * 它们的更新器是 `render$X` 的局部变量，而分支的 `dispose` 定义在
+         * `render` 外面 —— 直接引用会抛 `update$N is not defined`。
+         * 行内的清理由 `creList` 的项负责（下面 `dispose` 里返回）。
+         */
+        const outerRowShells = this.branchShells;
+        const rowShells: string[] = [];
+
+        this.branchShells = rowShells;
+
         try {
             [inner, innerStatements] = this.capture(() => this.children(node.children, row), false);
         } finally {
             this.currentRow = savedRow;
+            this.branchShells = outerRowShells;
         }
 
         // 块内注册的都标上：它们的 updater 是 `render$X` 的局部变量，顶层的刷新
@@ -3897,7 +3910,11 @@ class Generator {
             // 行里读外层变量的绑定会被跳过
             swapByValue && names.length === 2 && indexRefresh !== ''
                 ? `    update: (next, index, force) => { if (!force && next[1] === ${names[1]}) { ${names[0]} = next[0]; ${indexRefresh} } else { ${pattern} = next; ${row}(); } },`
-                : `    update: (next) => { ${pattern} = next; ${row}(); },`,
+                :             `    update: (next) => { ${pattern} = next; ${row}(); },`,
+            // 这一项被移出列表时销毁行内建的组件（它们的更新器只在这里可见）
+            rowShells.length > 0
+                ? `    dispose: () => { ${rowShells.map((shell) => `${shell}?.dispose?.();`).join(' ')} },`
+                : '',
             `  };`,
             '};',
             // 只给订阅判断用（有没有 subscribe）。source 仍写 `${right}`：

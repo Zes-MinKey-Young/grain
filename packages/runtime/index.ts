@@ -104,6 +104,13 @@ export interface ListEntry {
      * 编译器按属性名分组生成；没给的属性名就什么都不做（那一行没读它）。
      */
     updatePath?(prop: string): void;
+    /**
+     * 这一项被移出列表时调用。
+     *
+     * 行里建的组件更新器是 `render$X` 的局部变量，外层 `{#if}` 分支的清理
+     * 够不到 —— 不在这里销毁就永远留着（还挂在事件总线上）。
+     */
+    dispose?(): void;
 }
 
 /**
@@ -295,11 +302,11 @@ class ListImpl {
 
         this.disposed = true;
 
-        for (const entry of this.entries) this.drop(entry.nodes);
+        for (const entry of this.entries) this.drop(entry);
 
         this.drop(this.empty);
 
-        for (const kept of this.retained.values()) this.drop(kept.nodes);
+        for (const kept of this.retained.values()) this.drop(kept);
 
         this.entries = [];
         this.empty = [];
@@ -331,7 +338,18 @@ class ListImpl {
         for (const node of nodes) this.el.parentNode?.insertBefore(node, before ?? this.el);
     }
 
-    private drop(nodes: Node[]): void {
+    /**
+     * 移除一项。
+     *
+     * 传 `Entry` 时顺带调它的 `dispose` —— 行里建的组件更新器是 `render$X`
+     * 的局部变量，外层 `{#if}` 分支的清理够不到，只能由列表自己销毁
+     *（否则切布局时那些组件永远留着、还挂在事件总线上）。
+     */
+    private drop(target: Node[] | Entry): void {
+        if (!Array.isArray(target)) target.dispose?.();
+
+        const nodes: Node[] = Array.isArray(target) ? target : target.nodes;
+
         for (const node of nodes) node.parentNode?.removeChild(node);
     }
 
@@ -453,7 +471,7 @@ class ListImpl {
 
             // 没对上的旧项：keepalive 的话把节点摘下存着（下次同 key 复用），否则删掉
             for (const [key, stale] of oldByKey) {
-                this.drop(stale.nodes);
+                this.drop(stale);
 
                 if (this.options.keepalive) this.retained.set(key, stale);
             }
@@ -475,7 +493,7 @@ class ListImpl {
                 }
             }
 
-            while (this.entries.length > next.length) this.drop(this.entries.pop()!.nodes);
+            while (this.entries.length > next.length) this.drop(this.entries.pop()!);
         }
     }
 
@@ -498,7 +516,7 @@ class ListImpl {
         if (this.disposed) return;
         if (this.entries.length === 0) return;
 
-        this.drop(this.entries[0].nodes);
+        this.drop(this.entries[0]);
 
         this.entries = this.entries.slice(1);
         this.values = this.values.slice(1);
@@ -527,7 +545,7 @@ class ListImpl {
         if (this.disposed) return;
         const from = Math.max(0, at);
 
-        for (const entry of this.entries.slice(from, from + remove)) this.drop(entry.nodes);
+        for (const entry of this.entries.slice(from, from + remove)) this.drop(entry);
 
         const created = added.map((item, offset) =>
             this.add(item, from + offset, this.entries[from + remove]?.nodes[0] ?? this.el)
@@ -613,7 +631,7 @@ class ListImpl {
             }
 
             for (const stale of this.entries) {
-                if (!kept.includes(stale)) this.drop(stale.nodes);
+                if (!kept.includes(stale)) this.drop(stale);
             }
 
             this.entries = kept;
@@ -739,7 +757,7 @@ class ListImpl {
 
         const at = found.at;
 
-        this.drop(found.nodes);
+        this.drop(found);
         this.byKey.delete(key);
 
         this.entries = [...this.entries.slice(0, at), ...this.entries.slice(at + 1)];
@@ -754,7 +772,7 @@ class ListImpl {
     /** `map.clear()` / `set.clear()`：清空（空列表分支会重新出现） */
     clear(): void {
         if (this.disposed) return;
-        for (const entry of this.entries) this.drop(entry.nodes);
+        for (const entry of this.entries) this.drop(entry);
 
         this.entries = [];
         this.values = [];
@@ -774,7 +792,7 @@ class ListImpl {
             case CHANGE_POP: {
                 const last = this.entries.pop();
 
-                if (last) this.drop(last.nodes);
+                if (last) this.drop(last);
 
                 this.values.pop();
                 break;
