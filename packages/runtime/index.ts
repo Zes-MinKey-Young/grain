@@ -1890,11 +1890,47 @@ class ShellImpl {
 
         for (const key of Object.keys(props)) {
             const value = props[key] as
-                | { get?: unknown; listen?: unknown }
+                | {
+                      get?: unknown;
+                      set?: unknown;
+                      listen?: unknown;
+                      active?: unknown;
+                      __activeWrapped?: boolean;
+                  }
                 | null;
 
             if (!value || typeof value !== 'object') continue;
             if (typeof value.get !== 'function') continue;
+
+            /*
+             * `active: true`：父级的 `get` 读的**不是**响应式变量时（比如某个
+             * 类实例上的普通字段），编译期算不出谁依赖它，所以 setter 跑完
+             * 没有任何刷新 —— 组件停在旧状态。
+             *
+             * 这里把 `set` 包一层：写完再 `setProps` 一遍（同一个 props 对象）。
+             * 子组件的 `setProps` 检测到 props 里有带 `get` 的对象就会重跑
+             * 模板，`get()` 因此重新取值 —— 界面跟上。
+             *
+             * 只包一次：父级每次 flush 会重建绑定对象，但同一个对象不会 wire
+             * 两回；`__activeWrapped` 再兜一层，防重复包裹。
+             */
+            if (
+                value.active === true &&
+                typeof value.set === 'function' &&
+                !value.__activeWrapped
+            ) {
+                const originalSet = value.set as (next: unknown) => unknown;
+
+                value.__activeWrapped = true;
+                value.set = (next: unknown) => {
+                    const result = originalSet(next);
+
+                    this.setProps(this.meta.props as Props);
+
+                    return result;
+                };
+            }
+
             if (typeof value.listen !== 'function') continue;
 
             seen.add(key);
