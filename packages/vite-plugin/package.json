@@ -1,4 +1,4 @@
-{
+﻿{
     "name": "@graints/vite-plugin",
     "version": "0.4.2",
     "description": "Vite plugin that compiles .grain components",
@@ -16,7 +16,8 @@
         "dist"
     ],
     "scripts": {
-        "build": "bun build ../compiler/index.ts --outfile dist/compiler/index.js --target node --format esm --external typescript --external css-tree --external oxc-parser && tsc -p . --emitDeclarationOnly && bun build index.ts --outfile dist/vite-plugin/index.js --target node --format esm --external vite --external typescript --external css-tree --external oxc-parser"
+        "build": "bun build ../compiler/index.ts --outfile dist/compiler/index.js --target node --format esm --external typescript --external css-tree --external oxc-parser && tsc -p . --emitDeclarationOnly && bun build index.ts --outfile dist/vite-plugin/index.js --target node --format esm --external vite --external typescript --external css-tree --external oxc-parser",
+        "build:watch": "bun build index.ts --outfile dist/vite-plugin/index.js --target node --format esm --external vite --external typescript --external css-tree --external oxc-parser --watch"
     },
     "publishConfig": {
         "access": "public",
