@@ -2162,11 +2162,30 @@ class Generator {
     }
 
     /**
+     * 写回绑定对象，并把**新值**作为表达式的值。
+     *
+     * ```js
+     * // 不能写成 `x = pair.set(v)`
+     * ```
+     *
+     * `set` 是用户提供的（`$node({ set: (v) => { total = v; } })`），返回值
+     * 不可靠 —— 大多数人返回 `undefined`，那样 `x` 就被写成 `undefined`。
+     *
+     * 也不能写成 `(pair.set(v), v)`：`v` 会被求值两次，`x = next()` 这种
+     * 带副作用的表达式就会跑两遍。参数只闻一次、用两次。
+     */
+    private writeThrough(pair: string, value: string): string {
+        const param = `__write$${this.counter++}`;
+
+        return `((${param}) => (${pair}.set(${param}), ${param}))(${value})`;
+    }
+
+    /**
      * `$node` 变量的写入：有 `set` 就走 setter，没有就报错——单向就是单向。
      *
      * ```js
-     * shown = 'x';   // ->  shown = __node$1.set('x'); __refresh$2();
-     * shown++;       // ->  shown = __node$1.set(shown + 1); __refresh$2();
+     * shown = 'x';   // ->  shown = ((v) => (__node$1.set(v), v))('x'); __refresh$2();
+     * shown++;       // ->  shown = ((v) => (__node$1.set(v), v))(shown + 1);
      * ```
      */
     private nodeWrites(block: Script): Edit[] {
@@ -2222,7 +2241,7 @@ class Generator {
                         value = this.source.slice(right.range[0], right.range[1]);
                     }
 
-                    const assign = `${target} = ${entry.pair}.set(${value})`;
+                    const assign = `${target} = ${this.writeThrough(entry.pair, value)}`;
 
                     if (parent?.type === 'ExpressionStatement') {
                         edits.push({
@@ -2604,11 +2623,8 @@ class Generator {
                      * 返回值不可靠 —— 大多数人写返回 `undefined`，那样 `name`
                      * 就被写成 `undefined`，接下来 `get: () => name` 传给子组件
                      * 的是空值（输入框首次渲染丢内容、写完立刻清空）。
-                     *
-                     * 逗号表达式：先写回绑定对象，再把**入参**赋给本地变量。
-                     * `$store` 的 `set` 本来就返回写入值，多这一步也无害。
                      */
-                    return `${prefix}${indent}${name} = (${entry.pair}.set(${trimmed}), ${trimmed})`;
+                    return `${prefix}${indent}${name} = ${this.writeThrough(entry.pair, trimmed)}`;
                 }
             );
         }

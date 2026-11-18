@@ -603,6 +603,42 @@ function sliceItem(source: string, start: number, end: number): RawExpression {
  * 自己按顶层逗号断开、认键名，不交给 TS 去猜 —— 这是 grain 的语法，
  * 只有里面那些具体的值（getter、setter、表达式）才归 TS 管。
  */
+/**
+ * 跳过空白与注释，返回下一个有效字符的位置。
+ *
+ * 绑定值按顶层逗号切项之后再认键名，而 `text` 是从项起点切到结束的 ——
+ * 起点头上挂着注释（`/* 说明 *\/ set: ...`）时 `set:` 就不在开头，
+ * `REGEX_BINDING_KEY` 匹配不上，整项会被当成裸表达式（`set` 直接消失）。
+ */
+function skipTrivia(source: string, index: number): number {
+    let i = index;
+
+    while (i < source.length) {
+        const char = source[i];
+
+        if (isWhitespace(char)) {
+            i += 1;
+            continue;
+        }
+
+        if (char === '/' && source[i + 1] === '/') {
+            while (i < source.length && source[i] !== '\n') i += 1;
+            continue;
+        }
+
+        if (char === '/' && source[i + 1] === '*') {
+            const end = source.indexOf('*/', i + 2);
+
+            i = end < 0 ? source.length : end + 2;
+            continue;
+        }
+
+        break;
+    }
+
+    return i;
+}
+
 export function readBindingValue(parser: Parser): RawBindingValue {
     const source = parser.source;
     const start = parser.index;
@@ -668,6 +704,9 @@ export function readBindingValue(parser: Parser): RawBindingValue {
 
     while (true) {
         parser.allowWhitespace();
+
+        // 注释也要跳过，否则键名不在项的开头（见 `skipTrivia` 的说明）
+        parser.index = skipTrivia(source, parser.index);
 
         const itemStart = parser.index;
         const { contentEnd, end } = scanBindingItem(source, itemStart, parser.locate);
