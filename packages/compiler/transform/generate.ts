@@ -1236,6 +1236,22 @@ class Generator {
         // 已经拼好了。按 range 取源码的那些走 `slice()`，那边也剥
         stripUntrackRaw(this.root);
 
+        /*
+         * 先扫一遍 `$bindable`（只填 `this.bindables`，不生成代码）。
+         *
+         * 模板里的绑定要用它判断「`bind:xxx={某个 $bindable 变量}`」该走
+         * `__binding$x.set(v)` 还是普通赋值。放在 `fragment()` 之后的话，那时
+         * 模板已经生成完了，判断永远是"不是 bindable"。
+         *
+         * 不能用 `script()` 顶替：它会连 `body` 一起生成，而 `body` 依赖下面
+         * 才有的模板更新器。
+         */
+        if (this.root.script) {
+            const props = findProps(this.root.script);
+
+            this.bindables = props ? findBindables(this.root.script, this.source) : [];
+        }
+
         this.fragment(this.root.template.children, rootName);
 
         // script 要先处理：`$bindable` 会决定要不要 import toBinding
@@ -3044,13 +3060,7 @@ class Generator {
         const setter = `__bind$${this.counter++}`;
         const written = binding.set
             ? this.setterFrom(binding.set)
-            : {
-                  param: '$value',
-                  body: `${get.raw} = $value; `,
-                  writes: collectReads(get.content),
-                  // 简写形式生成的是一句赋值；`bind:value={obj.x}` 这种不是，比较不出来
-                  plain: isIdentifier(get.raw.trim())
-              };
+            : this.shorthandSetter(get, collectReads(get.content));
 
         this.pendingBinds.push({
             name: setter,
@@ -3082,6 +3092,41 @@ class Generator {
     }
 
     /** 用户自己写的 `set`：参数名和主体都搬进产物，写过的变量拿去算 update 调用 */
+    /**
+     * `bind:xxx={someVar}` 这种简写形式的 setter。
+     *
+     * 两种情况：
+     *   · `someVar` 是本组件的 `$bindable` —— 写回必须走 `__binding$x.set(v)`，
+     *     否则只改了本地变量，父级永远收不到（`<input bind:value={value}>` 写在
+     *     `$bindable` 组件里就是这种）；
+     *   · 普通变量 —— 直接赋值。
+     */
+    private shorthandSetter(
+        get: { raw: string },
+        writes: Set<string>
+    ): { param: string; body: string; writes: Set<string>; plain: boolean } {
+        const target = get.raw.trim();
+        const bindable = this.bindables.find((item) => item.name === target);
+
+        if (bindable) {
+            return {
+                param: '$value',
+                body: `${bindable.binding}.set($value); `,
+                writes,
+                // 写的是绑定对象，没法拿旧值比对
+                plain: false
+            };
+        }
+
+        return {
+            param: '$value',
+            body: `${get.raw} = $value; `,
+            writes,
+            // 简写形式生成的是一句赋值；`bind:value={obj.x}` 这种不是，比较不出来
+            plain: isIdentifier(target)
+        };
+    }
+
     private setterFrom(set: Expression): {
         param: string;
         body: string;
