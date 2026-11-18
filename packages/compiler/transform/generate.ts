@@ -1810,17 +1810,7 @@ class Generator {
         let nextCounter = 0;
 
         /** 每个变量一个"刷新依赖它的片段"的函数，片段收集完之后才生成 */
-        const refreshOf = (name: string): string => {
-            const existing = this.refreshNames.get(name);
-            if (existing) return existing;
-
-            const generated = `__refresh$${this.counter++}`;
-
-            this.refreshNames.set(name, generated);
-            this.pendingRefreshes.push({ name: generated, deps: new Set([name]) });
-
-            return generated;
-        };
+        const refreshOf = (name: string): string => this.refreshForBindable(name);
 
         /** 这次写入：变量名、新值的表达式、读写对 */
         const readWrite = (
@@ -1890,6 +1880,25 @@ class Generator {
         });
 
         return edits;
+    }
+
+    /**
+     * 非受控时 `$bindable` 就是个普通变量，改完得自己刷依赖它的片段。
+     *
+     * script 里的写入（`bindableWrites`）和模板表达式里的写入（事件处理器
+     * 里的箭头函数）共用同一个刷新函数 —— 否则同一个变量会在产物里生成
+     * 两个 `__refresh$`，各自只订阅一半的片段。
+     */
+    private refreshForBindable(name: string): string {
+        const existing = this.refreshNames.get(name);
+        if (existing) return existing;
+
+        const generated = `__refresh$${this.counter++}`;
+
+        this.refreshNames.set(name, generated);
+        this.pendingRefreshes.push({ name: generated, deps: new Set([name]) });
+
+        return generated;
     }
 
     /**
@@ -2349,7 +2358,9 @@ class Generator {
             ...this.bindableEdits,
             ...this.nodeWriteEdits,
             ...this.mutationEdits,
-            ...this.callbackBodyEdits
+            ...this.callbackBodyEdits,
+            // 模板里的箭头函数：`bindableEdits` 只覆盖 `<script>` 的语句
+            ...this.templateBindableEdits(from, to)
         ];
         const inside = edits.filter((edit) => edit.start >= from && edit.end <= to);
 
@@ -4668,7 +4679,103 @@ class Generator {
      * 所以一处就够。
      */
     private slice(range: [number, number]): string {
-        return stripUntrack(this.source.slice(range[0], range[1]));
+        // edit 的偏移是绝对的，先按原样拼、再剥 `$untrack`（反过来长度变了就对不上）
+        const raw = this.source.slice(range[0], range[1]);
+        const edits = this.templateBindableEdits(range[0], range[1]);
+
+        return stripUntrack(edits.length === 0 ? raw : applyEdits(raw, edits, range[0]));
+    }
+
+    /**
+     * 模板表达式里对 `$bindable` 变量的赋值，和 `<script>` 里一样要写回父级。
+     *
+     *     <input oninput={(event) => { value = event.target.value }} />
+     *     // ->  (__binding$value.external
+     *     //       ? __binding$value.set(event.target.value)
+     *     //       : (value = event.target.value, __refresh$value()))
+     *
+     * `<script>` 里的写入由 `bindableWrites` 在**语句**层面展开成 if / else；
+     * 模板里的这些是**表达式**，只能内联成三元。
+     *
+     * 返回的 edit 用**绝对**偏移（`applyEdits` 的第三个参数是基址）。
+     * script 区间不处理 —— 那边已经改写过，再来一遍会双重包装。
+     */
+    private templateBindableEdits(from: number, to: number): Edit[] {
+        if (this.bindables.length === 0) return [];
+
+        const inBlock = (block: { contentStart: number; contentEnd: number } | null): boolean =>
+            !!block && from >= block.contentStart && from <= block.contentEnd;
+
+        if (inBlock(this.root.script) || inBlock(this.root.onmount)) return [];
+
+        const text = this.source.slice(from, to);
+
+        // 快速跳过：文本里连名字都没出现
+        if (!this.bindables.some((bindable) => text.includes(bindable.name))) return [];
+
+        let node: TSESTree.Expression;
+        /** parseInline 包了一层括号；块体还要再包一个 `() => `，偏移得减回来 */
+        let shift = "(".length;
+
+        try {
+            node = parseInline(text);
+        } catch {
+            // 函数体（`{ value = ... }`）单独解析会当块语句/对象，包个箭头再试
+            try {
+                node = parseInline(`() => ${text}`);
+                shift += "() => ".length;
+            } catch {
+                return [];
+            }
+        }
+
+        const byName = new Map(this.bindables.map((bindable) => [bindable.name, bindable]));
+        const edits: Edit[] = [];
+        /** 解析结果的偏移 -> `text` 内的偏移 */
+        const rel = (offset: number): number => offset - shift;
+        /** 解析结果的偏移 -> 源码里的绝对偏移 */
+        const at = (offset: number): number => from + rel(offset);
+
+        simpleTraverse(node, {
+            enter: (current) => {
+                let name: string | null = null;
+                let value: string | null = null;
+
+                if (current.type === 'AssignmentExpression') {
+                    if (current.left.type !== 'Identifier') return;
+                    if (!byName.has(current.left.name)) return;
+
+                    name = current.left.name;
+
+                    const right = text.slice(rel(current.right.range[0]), rel(current.right.range[1]));
+
+                    value =
+                        current.operator === '='
+                            ? right
+                            : `${name} ${binaryOperator(current.operator)} ${right}`;
+                } else if (current.type === 'UpdateExpression') {
+                    if (current.argument.type !== 'Identifier') return;
+                    if (!byName.has(current.argument.name)) return;
+
+                    name = current.argument.name;
+                    value = `${name} ${current.operator === '++' ? '+' : '-'} 1`;
+                }
+
+                if (!name || value === null) return;
+
+                const binding = byName.get(name)!.binding;
+
+                edits.push({
+                    start: at(current.range[0]),
+                    end: at(current.range[1]),
+                    text:
+                        `(${binding}.external ? ${binding}.set(${value}) : ` +
+                        `(${name} = ${value}, ${this.refreshForBindable(name)}()))`
+                });
+            }
+        });
+
+        return edits;
     }
 }
 

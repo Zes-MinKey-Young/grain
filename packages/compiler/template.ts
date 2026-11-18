@@ -609,6 +609,31 @@ export function readBindingValue(parser: Parser): RawBindingValue {
 
     parser.eat('{', true);
 
+    /*
+     * 内联 `$node({ get, set, listen, unlisten, active })`。
+     *
+     * `$node` 的成员和绑定值的成员是**同一套语法**，所以剥掉外壳直接当成员
+     * 列表读即可 —— 效果和"先在 `<script>` 里 `$node` 出来再 `bind:` 引用"
+     * 一致，但不用为一个一次性绑定对象多声明一个变量。
+     *
+     * 只剥文本、不重新解析：所有 range 保持绝对偏移，后面 `getterSource()`
+     * 之类的 `slice()` 才能切到正确的源码。
+     */
+    let wrapped = false;
+
+    parser.allowWhitespace();
+
+    if (/^\$node\s*\(/.test(source.slice(parser.index))) {
+        parser.eat('$node');
+        parser.allowWhitespace();
+        parser.eat('(', true);
+        parser.allowWhitespace();
+        // 对象字面量的 `{` —— 剥完之后这里就是成员列表了
+        parser.eat('{', true);
+
+        wrapped = true;
+    }
+
     const binding: RawBindingValue = {
         start,
         end: start,
@@ -618,6 +643,27 @@ export function readBindingValue(parser: Parser): RawBindingValue {
         listen: null,
         unlisten: null,
         active: false
+    };
+
+    /**
+     * 收尾。
+     *
+     * 剥过壳时这一轮的 `end` 是**对象**的 `}` 之后，后面还剩 `)` 和绑定值
+     * 自己的 `}` —— 两个都要吃掉，否则外层会把 `}` 当成下一个属性名。
+     */
+    const finish = (end: number): RawBindingValue => {
+        binding.end = end;
+        parser.index = end;
+
+        if (wrapped) {
+            parser.allowWhitespace();
+            parser.eat(')', true);
+            parser.allowWhitespace();
+            parser.eat('}', true);
+            binding.end = parser.index;
+        }
+
+        return binding;
     };
 
     while (true) {
@@ -630,6 +676,14 @@ export function readBindingValue(parser: Parser): RawBindingValue {
         const text = source.slice(itemStart, contentEnd);
         const closing = source[contentEnd] === '}';
         const itemEnd = contentEnd;
+
+        /*
+         * 尾逗号：`{ get: ..., active: true, }`
+         *
+         * 最后一项之后还有个逗号时，下一轮会从 `}` 开始、切出一个空项 ——
+         * 空表达式往下走会报 "must be an expression"。这里直接收尾。
+         */
+        if (closing && text.trim() === '') return finish(end);
 
         const key = REGEX_BINDING_KEY.exec(text);
         const flag = key ? null : REGEX_BINDING_FLAG.exec(text);
@@ -673,10 +727,7 @@ export function readBindingValue(parser: Parser): RawBindingValue {
 
         parser.index = end;
 
-        if (closing) {
-            binding.end = end;
-            return binding;
-        }
+        if (closing) return finish(end);
     }
 }
 
