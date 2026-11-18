@@ -2454,7 +2454,18 @@ class Generator {
                     // 已经改写过就别再包一层（同一个 setter 会跑多遍）
                     if (trimmed.startsWith(`${entry.pair}.set(`)) return match;
 
-                    return `${prefix}${indent}${name} = ${entry.pair}.set(${trimmed})`;
+                    /*
+                     * **不能**写成 `name = pair.set(...)`。
+                     *
+                     * `set` 是用户提供的（`$node({ set: (v) => { total = v; } })`），
+                     * 返回值不可靠 —— 大多数人写返回 `undefined`，那样 `name`
+                     * 就被写成 `undefined`，接下来 `get: () => name` 传给子组件
+                     * 的是空值（输入框首次渲染丢内容、写完立刻清空）。
+                     *
+                     * 逗号表达式：先写回绑定对象，再把**入参**赋给本地变量。
+                     * `$store` 的 `set` 本来就返回写入值，多这一步也无害。
+                     */
+                    return `${prefix}${indent}${name} = (${entry.pair}.set(${trimmed}), ${trimmed})`;
                 }
             );
         }
