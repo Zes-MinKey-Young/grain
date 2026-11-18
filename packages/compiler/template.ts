@@ -707,6 +707,28 @@ export function readAttributes(
         if (!name) parser.error('Expected an attribute name');
         if (name in attributes) parser.error(`Duplicate attribute \`${name}\``);
 
+        /*
+         * `value={...}` 和 `bind:value={...}` 是**同一个属性**的两个入口。
+         *
+         * 同时写时 `bind:` 的 getter 会盖掉普通属性（runtime 建属性插槽时
+         * 后者胜），普通那条等于白写 —— 而且它往往还正是"想显示的值"，
+         * 于是表现为"输入框一直是空的、点一下才出现"。这种自相矛盾必须
+         * 在编译期挡住，不能让它静默跑起来。
+         */
+        if (name.startsWith('bind:')) {
+            const target = name.slice('bind:'.length);
+
+            if (target in attributes) {
+                parser.error(
+                    `\`${target}\` is already an attribute on this element — \`bind:${target}\` would shadow it, remove one of them`
+                );
+            }
+        } else if (`bind:${name}` in attributes) {
+            parser.error(
+                `\`${name}\` conflicts with \`bind:${name}\` on the same element, remove one of them`
+            );
+        }
+
         parser.allowWhitespace();
 
         let value: RawAttributeValue | true = true;

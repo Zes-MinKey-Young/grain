@@ -154,6 +154,14 @@ export interface CompileOptions {
     dev?: boolean;
 }
 
+/**
+ * 一条编译提示的形状：位置 + 消息。
+ *
+ * 结构沿用 {@linkcode BorrowWarning}（借用规则最早用这个通道），后来 props
+ * 形状检查也往这里加 —— 编辑器按 range 画波浪线，不需要知道来源。
+ */
+export type CompilerWarning = BorrowWarning;
+
 export interface CompileResult {
     js: string;
     css: string;
@@ -460,6 +468,71 @@ function findBindables(block: Script, source: string): BindableInfo[] {
                     binding: `__binding$${name}`,
                     property: property.range,
                     statementEnd: statement.range[1]
+                });
+            }
+        }
+    }
+
+    return found;
+}
+
+/**
+ * `$props<{ x: { get, set } }>()` —— 属性形状是"绑定对象"。
+ *
+ * 组件属性应该走 `$bindable`：普通值 + 父级 `bind:`，编译期替你接好两件事
+ * （外部变化 → 刷新用到它的属性；`value = v` → 父级 set）。
+ *
+ * 把 `{ get, set }` 写进 props 类型就绕过了这一整套：调用方写
+ * `bind:value={x}`，拿到的是一个"看着像绑定对象、但没有刷新通道"的东西 ——
+ * 值能读一次，之后不动，表现是「输入框一直是空的 / 点一下才出来」。
+ *
+ * 只认**字面量**形状（`{ get, set }` 直接写在类型里）。类型别名引用看不到
+ * 成员，这里不猜。
+ */
+function propsShapeWarnings(block: Script): CompilerWarning[] {
+    const found: CompilerWarning[] = [];
+
+    const keyName = (key: { type: string; name?: string; value?: unknown }): string =>
+        key.type === 'Identifier' ? (key.name ?? '') : String(key.value ?? '');
+
+    for (const statement of block.content.body) {
+        if (statement.type !== 'VariableDeclaration') continue;
+
+        for (const declarator of statement.declarations) {
+            const init = declarator.init;
+
+            if (init?.type !== 'CallExpression') continue;
+            if (init.callee.type !== 'Identifier' || init.callee.name !== '$props') continue;
+
+            const type = init.typeArguments?.params?.[0];
+
+            if (!type || type.type !== 'TSTypeLiteral') continue;
+
+            for (const member of type.members) {
+                if (member.type !== 'TSPropertySignature') continue;
+
+                const annotation = member.typeAnnotation?.typeAnnotation;
+
+                if (!annotation || annotation.type !== 'TSTypeLiteral') continue;
+
+                const keys = new Set(
+                    annotation.members
+                        .filter((item) => item.type === 'TSPropertySignature')
+                        .map((item) => keyName(item.key as { type: string; name?: string; value?: unknown })),
+                );
+
+                // 只有 get 是只读访问器、只有 set 是只写 —— 都不算双向绑定对象
+                if (!keys.has('get') || !keys.has('set')) continue;
+
+                const name = keyName(member.key as { type: string; name?: string; value?: unknown });
+
+                found.push({
+                    start: member.range[0],
+                    end: member.range[1],
+                    message:
+                        `prop \`${name}\` is typed as \`{ get, set }\` — ` +
+                        `declare it with \`$bindable(...)\` instead: a plain value plus the parent's ` +
+                        `\`bind:\` is what wires up refresh and write-back`
                 });
             }
         }
@@ -1088,6 +1161,9 @@ class Generator {
     private rootName = 'update$0';
     /** `$bindable` 声明的双向绑定 prop */
     private bindables: BindableInfo[] = [];
+
+    /** `$props<{ x: { get, set } }>()` 这类属性形状给出的提示 */
+    private propsWarnings: CompilerWarning[] = [];
     /**
      * `$bindable` 变量的写入改写（SFC 绝对偏移）。
      * script 和事件包装都要用——包装是复制函数体，不改写的话子组件写不回父组件。
@@ -1255,6 +1331,11 @@ class Generator {
         this.fragment(this.root.template.children, rootName);
 
         // script 要先处理：`$bindable` 会决定要不要 import toBinding
+        // 属性形状检查：`$props<{ x: { get, set } }>()` 不算错误，但会提示
+        if (this.root.script) {
+            this.propsWarnings = propsShapeWarnings(this.root.script);
+        }
+
         const parts = this.root.script ? this.script(this.root.script) : { head: [], body: '' };
 
         // onmount 跟 script 走同一套处理（`$state` 展开、`$props()` 换成 props），
@@ -1456,7 +1537,11 @@ class Generator {
             // 行级映射：DevTools 里才能看到原始的 `.grain` 行。
             // 锚点对着转译**前**的产物找（行数一致时更准：转译会改写类型标注等文本）
             map: createSourceMap(js, this.source, this.filename, this.anchors()),
-            warnings: [...(this.analysis?.warnings ?? []), ...styleWarnings],
+            warnings: [
+            ...(this.analysis?.warnings ?? []),
+            ...styleWarnings,
+            ...this.propsWarnings
+        ],
             errors: this.analysis?.errors ?? []
         };
     }

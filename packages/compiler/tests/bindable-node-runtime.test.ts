@@ -35,11 +35,20 @@ beforeAll(() => {
     globals.window = window;
 });
 
+/*
+ * 子组件**不能**写 `value={value} bind:value={value}` —— 同一个属性两个入口，
+ * `bind:` 的 getter 会盖掉 `value`（编译期现在会直接报错）。正确做法是单向
+ * `value` + `oninput` 写回 `$bindable` 变量。
+ */
 const CHILD = `<script>
     let { value = $bindable("") } = $props<{ value?: string }>();
+
+    function onInput(event: Event): void {
+        value = (event.currentTarget as HTMLInputElement).value;
+    }
 </script>
 
-<input class="child" value={value} bind:value={value} />`;
+<input class="child" value={value} oninput={onInput} />`;
 
 /*
  * `set` 用**表达式体**。
@@ -50,7 +59,7 @@ const CHILD = `<script>
  * 用的就是表达式体。
  */
 const PARENT = `<script>
-    import Child from "./Child.ts";
+    import Child from "./BindableChild.ts";
 
     let total = $state("hello");
     let sets = $state<string[]>([]);
@@ -76,7 +85,7 @@ const PARENT = `<script>
 it("子组件首次渲染就拿到父级的值，写回能触发 set", async () => {
     // 固定文件名：父级源码里 import 的是 `./Child.ts`，名字必须对得上
     await Bun.write(
-        tmp("Child.ts"),
+        tmp("BindableChild.ts"),
         compile(CHILD, { runtimeModule: runtimePath, filename: "Child.grain" }).js,
     );
 
