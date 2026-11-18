@@ -116,22 +116,17 @@ it("子组件首次渲染就拿到父级的值，写回能触发 set", async () 
 });
 
 /*
- * 已知 bug：`$node` 的 `set` 写成**单行花括号体**时产物被切碎。
+ * `$node` 的 `set` 写成**单行花括号体**时，产物曾被切碎：
  *
  *     set: (v) => { total = v; }
  *
- * 产物：
- *     const __node$1 = { get: () => total, set: (v) => { total = v; } };
- *     let bound = __node$1.get();
- *     tal;                              ← 垃圾
- *     total = v;                        ← 被当成实例脚本的语句追踪
- *     if (total !== __prev$0) { ... }
- *     }                                 ← create 提前闭合
- *     ...模板跑到模块顶层...
+ * `total = v` 被当成「实例脚本里回调写了 state」去包 `guardChanges`，改长
+ * 源码之后外层 `$node` 那条 edit 的偏移跟着错位 —— 产物冒出 `tal;`、
+ * `create` 提前闭合、模板跑到模块顶层。
  *
- * 表达式体和多行花括号体都正常。修好后把 skip 去掉。
+ * 修法：`callbackEdits` / `nodeWrites` 跳过 `$node` 声明覆盖的范围。
  */
-it.skip("单行花括号体的 set 不应切碎产物", () => {
+it("单行花括号体的 set 不应切碎产物", () => {
     const js = compile(
         `<script>
     let total = $state("hello");

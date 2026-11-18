@@ -2003,10 +2003,26 @@ class Generator {
         const outer: Edit[] = [];
         const functions = [...(this.analysis?.functions.values() ?? [])];
 
+        /*
+         * `$node` 声明里的箭头函数不算实例回调。
+         *
+         * `set: (v) => { total = v; }` 里的 `total = v` 是**用户写进 setter 的**，
+         * 不该被当成「实例脚本里的回调写了 state」去包 `guardChanges` ——
+         * 那样会改长这段源码，外层 `$node` 那条 edit 的偏移跟着错位，产物里
+         * 冒出 `tal;` 这种碎片、`create` 提前闭合。
+         */
+        const nodeSpans = [...this.nodeSpans.values()];
+
         for (const info of this.analysis?.callbacks ?? []) {
             const node = info.node;
 
             if (node.range[0] < block.contentStart || node.range[1] > block.contentEnd) continue;
+
+            const insideNode = nodeSpans.some(
+                (range) => node.range[0] >= range[0] && node.range[1] <= range[1]
+            );
+
+            if (insideNode) continue;
 
             const reactive = [...this.reactiveWrites(info.writes)];
             if (reactive.length === 0) continue;
@@ -2064,7 +2080,22 @@ class Generator {
 
         const edits: Edit[] = [];
 
+        /*
+         * `$node` 声明自己整条跳过。
+         *
+         * 它的 `set: (v) => { total = v; }` 里那个 `total` 是**用户代码**，
+         * 不是"往 `$node` 变量里写" —— 一起改写会改长文本、后续 edit 偏移
+         * 全错位（产物里冒出 `tal;`、`create` 提前闭合）。
+         */
+        const spans = [...this.nodeSpans.values()];
+
         for (const statement of block.content.body) {
+            const inside = spans.some(
+                (range) => statement.range[0] >= range[0] && statement.range[1] <= range[1]
+            );
+
+            if (inside) continue;
+
             simpleTraverse(statement as unknown as TSESTree.Node, {
                 enter: (node, parent) => {
                     const target =
