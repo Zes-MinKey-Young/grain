@@ -24,6 +24,8 @@ const tmp = (...parts: string[]) =>
     join(import.meta.dir, "..", "..", "..", ".tmp", ...parts);
 
 const KPA = "D:/zes/VSCode/kipphi-apparatus/apps/desktop/src";
+/** 两端共用的基础组件（已经从各 app 的 components 目录搬到这里） */
+const KPA_UI = "D:/zes/VSCode/kipphi-apparatus/packages/ui/src";
 
 let document: Document;
 
@@ -105,7 +107,7 @@ it("真实 TextField 改动会写进 chart", async () => {
     // 真的 KPA 组件，原样编译
     await Bun.write(
         tmp("KpaTextField.ts"),
-        compile(fs.readFileSync(join(KPA, "components/TextField.grain"), "utf8"), {
+        compile(fs.readFileSync(join(KPA_UI, "TextField.grain"), "utf8"), {
             runtimeModule: runtimePath,
             filename: "TextField.grain",
         }).js,

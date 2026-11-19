@@ -1360,7 +1360,17 @@ class Generator {
         if (this.needsText) imported.push('creText');
         if (this.needsBound) imported.push('creBound');
         if (this.needsList) imported.push('creList');
-        if (this.dev && this.pendingRefreshes.length > 0) imported.push('guard');
+        /*
+         * dev 下**无条件** import `guard`。
+         *
+         * 之前写的是 `pendingRefreshes.length > 0`，但模板里那些 refresh 是
+         * `fragment()` 处理绑定（`templateBindableEdits`）时才登记的，可能比
+         * 这一行的判断更晚 —— 于是产物里 `__refresh$9` 用了 `guard` 却没 import
+         *（`Segmented` 的 `onclick={() => value = ...}` 就这么炸了）。
+         *
+         * 多 import 一个函数没有代价，漏一个就是运行时 ReferenceError。
+         */
+        if (this.dev) imported.push('guard');
 
         const output: string[] = [`import { ${imported.join(', ')} } from ${JSON.stringify(this.runtime)};`];
 
