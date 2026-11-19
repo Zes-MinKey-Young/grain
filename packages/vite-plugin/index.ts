@@ -406,6 +406,66 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
         };
     };
 
+    /**
+     * 已经报过的（`文件 + 消息`）—— dev 下每次 HMR 都会重新编译同一个文件，
+     * 不去重的话控制台会被同一条刷满。
+     */
+    const reported = new Set<string>();
+
+    /** 偏移 -> 行列（1 起算），用于把提示定位到源码 */
+    const locate = (code: string, offset: number): string => {
+        let line = 1;
+        let column = 1;
+
+        for (let i = 0; i < offset && i < code.length; i += 1) {
+            if (code[i] === '\n') {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+
+        return `${line}:${column}`;
+    };
+
+    /**
+     * 编译提示：产物照样能跑，但必须让人看见。
+     *
+     * `CompileResult` 里一直有 `warnings`（借用规则、props 形状检查），
+     * 这里之前只是把它存进缓存就完事了 —— 等于白报。
+     */
+    const reportWarnings = (
+        file: string,
+        code: string,
+        warnings: CompileResult['warnings']
+    ): void => {
+        for (const warning of warnings) {
+            const key = `${file}\n${warning.message}`;
+
+            if (reported.has(key)) continue;
+
+            reported.add(key);
+            console.warn(`[grain] ${file}:${locate(code, warning.start)} ${warning.message}`);
+        }
+    };
+
+    /** 编译错误（`$borrow` 契约那些）：产物生成了，但构建那边该失败 */
+    const reportErrors = (
+        file: string,
+        code: string,
+        errors: CompileResult['errors']
+    ): void => {
+        for (const error of errors) {
+            const key = `${file}\n${error.message}`;
+
+            if (reported.has(key)) continue;
+
+            reported.add(key);
+            console.error(`[grain] ${file}:${locate(code, error.start)} ${error.message}`);
+        }
+    };
+
     const compileFile = async (file: string, code: string): Promise<CompileResult> => {
         const key = `${file}\n${code}`;
         const cached = cache.get(key);
@@ -418,6 +478,9 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
         // dev 下编译器会往刷新函数埋循环检测点
         const result = compile(preprocessed?.code ?? code, { ...compilerOptions, filename: file, dev: isDev });
         cache.set(key, result);
+
+        reportWarnings(file, code, result.warnings);
+        reportErrors(file, code, result.errors);
 
         return result;
     };
