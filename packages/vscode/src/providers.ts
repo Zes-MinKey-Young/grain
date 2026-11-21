@@ -228,6 +228,13 @@ export function registerProviders(
 
                     const out: vscode.Location[] = [];
 
+                    log(
+                        'references',
+                        document.uri.fsPath,
+                        'offset=' + document.offsetAt(position),
+                        'count=' + found.length
+                    );
+
                     for (const entry of found) {
                         // 虚拟文件（`Foo.grain.ts`）-> 真实 `.grain`
                         const real = realName(entry.file);
@@ -255,6 +262,13 @@ export function registerProviders(
                         } catch {
                             continue;
                         }
+
+                        log(
+                            '  ref',
+                            entry.file,
+                            entry.start + ':' + entry.end,
+                            JSON.stringify(text.slice(entry.start, entry.end))
+                        );
 
                         out.push(
                             new vscode.Location(

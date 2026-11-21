@@ -6,8 +6,10 @@ import { preprocessCSS, type Plugin, type ResolvedConfig } from 'vite';
 
 import {
     compile,
+    ensureShadowDir,
     generateShadow,
     nearestTsconfig,
+    packageRootOf,
     parse,
     readPaths,
     resolveAlias,
@@ -490,6 +492,8 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
 
             const target = shadowPathFor(file);
 
+            // 顺带放好占位的 `tsconfig.json`，别让 VS Code 向上找到别的项目
+            ensureShadowDir(packageRootOf(file));
             mkdirSync(dirname(target), { recursive: true });
             writeFileSync(target, shadow, 'utf8');
         } catch {

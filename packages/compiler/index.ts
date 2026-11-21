@@ -28,11 +28,13 @@ export {
 } from './transform/index.ts';
 export * from './types.ts';
 export {
+    ensureShadowDir,
     generateShadow,
     shadowPathFor,
     packageRootOf,
     shadowDirOf,
     shadowRelative,
     SHADOW_DIR,
-    SHADOW_SUFFIX
+    SHADOW_SUFFIX,
+    SHADOW_TSCONFIG_TEXT
 } from './shadow.ts';

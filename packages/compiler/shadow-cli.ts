@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+    ensureShadowDir,
     generateShadow,
+    packageRootOf,
     shadowPathFor,
     SHADOW_DIR,
     SHADOW_SUFFIX
@@ -108,6 +110,9 @@ const walk = (dir: string): void => {
             continue;
         }
 
+        // 顺带放好占位的 `tsconfig.json`，别让 VS Code 向上找到别的项目
+        ensureShadowDir(packageRootOf(full));
+        // 子目录（`components/buttons` 之类）还得自己建
         fs.mkdirSync(path.dirname(shadowPath), { recursive: true });
         fs.writeFileSync(shadowPath, shadow, 'utf8');
         written += 1;

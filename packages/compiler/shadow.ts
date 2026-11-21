@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 import { parseRoot, stripBom, type ParseOptions } from './parser.ts';
@@ -14,6 +15,19 @@ export const SHADOW_SUFFIX = '.ts';
 
 /** 影子目录名（放在包根下，镜像 `src/` 之后的相对路径） */
 export const SHADOW_DIR = '.grain-shadow';
+
+/**
+ * 影子目录里的占位 `tsconfig.json`。
+ *
+ * 影子文件被主 `tsconfig.json` 排除（`include` 只有 `src`），VS Code 会认为
+ * 它们「不属于任何项目」，于是**向上找**最近的配置 —— 在 KPA 的父目录
+ * `D:\zes\VSCode` 那里有个 `jsconfig.json`，那个目录有六十多万个文件，
+ * 内置 TS 扩展就会一直弹「排除大文件夹以启用 project-wide 语言服务」。
+ *
+ * 放一个空项目在这里（没有输入文件）就能把「最近的配置」钉死在包内：VS Code
+ * 不再向上找，也不检查这些影子 —— 检查走 `bun run typecheck:grain`。
+ */
+export const SHADOW_TSCONFIG_TEXT = `${JSON.stringify({ files: [] }, null, 4)}\n`;
 
 /**
  * 一个 `.grain` 对应的影子文件路径。
@@ -66,6 +80,25 @@ export function packageRootOf(realPath: string): string {
 /** 影子目录的根（`--clean` 和 gitignore 用） */
 export function shadowDirOf(realPath: string): string {
     return join(packageRootOf(realPath), SHADOW_DIR);
+}
+
+/**
+ * 确保包里有 `.grain-shadow/`，并放好占位 `tsconfig.json`。
+ *
+ * @returns `.grain-shadow` 的绝对路径（调用方自己 mkdir 子目录）
+ */
+export function ensureShadowDir(packageRoot: string): string {
+    const dir = join(packageRoot, SHADOW_DIR);
+
+    mkdirSync(join(dir, 'src'), { recursive: true });
+
+    const tsconfig = join(dir, 'tsconfig.json');
+
+    if (!existsSync(tsconfig)) {
+        writeFileSync(tsconfig, SHADOW_TSCONFIG_TEXT, 'utf8');
+    }
+
+    return dir;
 }
 
 /** 供 log / 报错用：影子相对于包根的短路径 */
