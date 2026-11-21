@@ -239,13 +239,22 @@ export function registerProviders(
                         // 虚拟文件（`Foo.grain.ts`）-> 真实 `.grain`
                         const real = realName(entry.file);
 
-                        let text: string;
+                        let raw: string;
 
                         try {
-                            text = readFileSync(real, 'utf8');
+                            raw = readFileSync(real, 'utf8');
                         } catch {
                             continue;
                         }
+
+                        /*
+                         * TS 的 `sys.readFile` 会 **strip BOM**，所以它给的
+                         * `textSpan` 偏移不含 BOM；而 VS Code 的文档把 BOM 当成
+                         * 一个 `\uFEFF` 字符。带 BOM 的文件（`store.ts` 就是）
+                         * 两者差 1，F12 会落在标识符**前面一个字符**上。
+                         */
+                        const shift = raw.startsWith('\uFEFF') ? 1 : 0;
+                        const text = shift ? raw.slice(1) : raw;
 
                         /*
                          * 虚拟文件末尾追加的宏声明 / `export {}` 偏移超出源码
@@ -267,6 +276,7 @@ export function registerProviders(
                             '  ref',
                             entry.file,
                             entry.start + ':' + entry.end,
+                            'shift=' + shift,
                             JSON.stringify(text.slice(entry.start, entry.end))
                         );
 
@@ -274,8 +284,8 @@ export function registerProviders(
                             new vscode.Location(
                                 target.uri,
                                 new vscode.Range(
-                                    target.positionAt(entry.start),
-                                    target.positionAt(entry.end)
+                                    target.positionAt(entry.start + shift),
+                                    target.positionAt(entry.end + shift)
                                 )
                             )
                         );
