@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 import {
     analyzeScript,
@@ -1298,6 +1298,118 @@ function componentPropsAt(path: string): ComponentProp[] {
     return props;
 }
 
+/**
+ * 解析一个以 `.grain` 结尾的 import 说明符，返回目标文件的**真实路径**。
+ *
+ * 为什么不能交给 TS：`resolveModuleName` 的扩展名白名单里没有 `.grain`，
+ * 对 `@kpa/ui/Segmented.grain` 这种会返回 null，于是 F12 落到
+ * `declare module "*.grain"` 那句声明上。
+ *
+ * 相对路径直接拼；包路径按 `package.json` 的 `exports` 映射（只认 `"./*"`
+ * 和精确匹配 —— 够用，也避免猜错）。
+ */
+export function resolveGrainSpecifier(specifier: string, fromDir: string): string | null {
+    if (specifier.startsWith('.')) {
+        return realGrain(resolve(fromDir, specifier));
+    }
+
+    const parts = specifier.split('/');
+    const nameLength = specifier.startsWith('@') ? 2 : 1;
+    const packageName = parts.slice(0, nameLength).join('/');
+    const subpath = `./${parts.slice(nameLength).join('/')}`;
+
+    let dir = fromDir;
+
+    for (;;) {
+        const root = join(dir, 'node_modules', packageName);
+
+        if (existsSync(join(root, 'package.json'))) {
+            return realGrain(mapPackageExport(root, subpath));
+        }
+
+        const parent = dirname(dir);
+
+        // 走到盘根还没找到，说明这个包没装
+        if (parent === dir) return null;
+
+        dir = parent;
+    }
+}
+
+/**
+ * 命中就返回真实路径。
+ *
+ * 工作区包在 `node_modules` 里是软链，`realpathSync` 之后 F12 会落到
+ * `packages/ui/src/...` 而不是 `node_modules/@kpa/ui/src/...`。
+ */
+function realGrain(target: string | null): string | null {
+    if (!target || !existsSync(target)) return null;
+
+    try {
+        return realpathSync(target);
+    } catch {
+        return target;
+    }
+}
+
+/** `exports` 里 `"./*": "./src/*"` 这一种，外加精确匹配 */
+function mapPackageExport(root: string, subpath: string): string | null {
+    try {
+        const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+            exports?: Record<string, unknown> | string;
+            main?: string;
+        };
+        const entries = json.exports;
+
+        // 没有 `exports`：老式解析，直接拼
+        if (typeof entries !== 'object' || entries === null) return join(root, subpath);
+
+        for (const [key, value] of Object.entries(entries)) {
+            if (typeof value !== 'string') continue;
+
+            if (key === subpath) return join(root, value);
+
+            if (key === './*' && subpath.startsWith('./')) {
+                return join(root, value.replace('*', subpath.slice(2)));
+            }
+        }
+
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 光标落在 `import ... from "xxx.grain"` 的**说明符**里时，给出目标文件。
+ *
+ * 只处理 `.grain` 结尾的说明符 —— `.ts` 目标（相对路径、`#/` 别名）TS 自己
+ * 能解析，跳到实体文件，不用我们插手。
+ */
+function grainImportTargetAt(
+    script: Script | null,
+    filename: string,
+    offset: number
+): string | null {
+    if (!script) return null;
+
+    for (const statement of script.content.body) {
+        if (statement.type !== 'ImportDeclaration') continue;
+
+        const source = statement.source;
+
+        if (offset < source.start || offset > source.end) continue;
+
+        const specifier = source.value;
+
+        if (typeof specifier !== 'string' || !specifier.endsWith('.grain')) return null;
+
+        return resolveGrainSpecifier(specifier, dirname(filename));
+    }
+
+    return null;
+}
+
 /** script 里 `import Foo from './Foo.grain'` 全收集起来 */
 function importedComponents(script: Script | null, filename: string): Map<string, ComponentProp[]> {
     const components = new Map<string, ComponentProp[]>();
@@ -1315,13 +1427,16 @@ function importedComponents(script: Script | null, filename: string): Map<string
 
         if (!binding?.local?.name) continue;
 
-        // 交给 TS 解析（自己的话拼不出 tsconfig 里 `paths` 映射过的路径）；
-        // 解析不到再退回按相对路径猜一次
-        const target = typescriptService.resolveModule(specifier, virtualName(filename));
+        /*
+         * 用 `resolveGrainSpecifier` 而不是 TS 的 `resolveModule`：后者不认
+         * `.grain` 扩展名，对 `@kpa/ui/Foo.grain` 这类直接返回 null，子组件的
+         * props 提示也就跟着没了。
+         */
+        const target = resolveGrainSpecifier(specifier, dirname(filename));
 
         components.set(
             binding.local.name,
-            componentPropsAt(target ? realName(target) : resolve(dirname(filename), specifier))
+            componentPropsAt(target ?? '')
         );
     }
 
@@ -1790,6 +1905,17 @@ export function analyze(source: string, filename: string): Analysis {
             // `bind:this={box}` 声明的变量：指回模板里那一处，
             // 别跳到我们补在虚拟文件末尾的 `declare let`
             if (declared) return [{ file: null, start: declared.start, end: declared.end }];
+
+            /*
+             * 光标落在 `import ... from "xxx.grain"` 的说明符上时，自己解析。
+             *
+             * TS 的扩展名白名单里没有 `.grain`，所以 `@kpa/ui/Foo.grain` 这种
+             * 会解析失败、退回 `declare module "*.grain"` —— F12 就跳到那句声明
+             * 上了。相对路径和 `#/` 别名因为目标是 `.ts`，不受影响。
+             */
+            const grainTarget = grainImportTargetAt(root?.script ?? null, filename, offset);
+
+            if (grainTarget) return [{ file: grainTarget, start: 0, end: 0 }];
 
             return typescriptService.definition(virtual, offset);
         },
