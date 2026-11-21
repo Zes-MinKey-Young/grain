@@ -27,3 +27,4 @@ export {
     type FunctionInfo
 } from './transform/index.ts';
 export * from './types.ts';
+export { generateShadow, SHADOW_SUFFIX } from './shadow.ts';

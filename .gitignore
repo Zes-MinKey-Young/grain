@@ -6,3 +6,6 @@ svelte
 dist
 .vscode-test
 *.vsix
+
+# grain 生成的影子 TS
+*.grain.shadow.ts

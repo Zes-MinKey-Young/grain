@@ -6,10 +6,12 @@ import { preprocessCSS, type Plugin, type ResolvedConfig } from 'vite';
 
 import {
     compile,
+    generateShadow,
     nearestTsconfig,
     parse,
     readPaths,
     resolveAlias,
+    SHADOW_SUFFIX,
     type CompileOptions,
     type CompileResult,
     type PathConfig,
@@ -466,6 +468,35 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
         }
     };
 
+    /**
+     * 已经写过的影子内容 —— HMR 每帧都会重编同一个文件，内容没变就别碰磁盘。
+     */
+    const shadowWritten = new Map<string, string>();
+
+    /**
+     * 给 `tsc` / `eslint` / IDE 写一份影子 `.ts`（只含 `<script>`，行号对齐）。
+     *
+     * 失败不影响编译：影子是**辅助**，它的作用是让外部工具也能管 `.grain`，
+     * 写不出来最多是少一层检查，不该让 dev server 挂掉。
+     */
+    const writeShadow = (file: string, code: string): void => {
+        try {
+            const shadow = generateShadow(code, { filename: file });
+
+            if (shadow === null) return;
+            if (shadowWritten.get(file) === shadow) return;
+
+            shadowWritten.set(file, shadow);
+            writeFileSync(
+                file.replace(/\.grain$/, '') + SHADOW_SUFFIX,
+                shadow,
+                'utf8'
+            );
+        } catch {
+            // 忽略
+        }
+    };
+
     const compileFile = async (file: string, code: string): Promise<CompileResult> => {
         const key = `${file}\n${code}`;
         const cached = cache.get(key);
@@ -481,6 +512,9 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
 
         reportWarnings(file, code, result.warnings);
         reportErrors(file, code, result.errors);
+
+        // dev 下顺手写影子 `.ts`：给 tsc / eslint / IDE 接管
+        if (isDev) writeShadow(file, code);
 
         return result;
     };
