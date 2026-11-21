@@ -1,15 +1,77 @@
+import { dirname, join, relative, sep } from 'node:path';
+
 import { parseRoot, stripBom, type ParseOptions } from './parser.ts';
 import type { RootStage } from './types.ts';
 
 /**
  * 影子文件后缀。
  *
- *     Foo.grain  ->  Foo.grain.shadow.ts
- *
- * 放在**同目录**：`.grain` 里的 `./store` / `../x` 这些相对 import 才能按同样的
- * 基准解析；`#/*` 这类别名由 tsconfig 的 `paths` 负责。
+ *     apps/desktop/src/Foo.grain
+ *  -> apps/desktop/.grain-shadow/src/Foo.grain.ts
  */
-export const SHADOW_SUFFIX = '.grain.shadow.ts';
+// `Foo.grain` -> `Foo.grain.ts`：`inside` 里已经带着 `.grain`，这里只加 `.ts`
+export const SHADOW_SUFFIX = '.ts';
+
+/** 影子目录名（放在包根下，镜像 `src/` 之后的相对路径） */
+export const SHADOW_DIR = '.grain-shadow';
+
+/**
+ * 一个 `.grain` 对应的影子文件路径。
+ *
+ * ## 为什么不在同目录
+ *
+ * 同目录最省事（相对 import 天然对齐），但会把源码目录搞得很脏 —— 一个组件
+ * 旁边永远躺着一个 `.d.ts` 似的文件。
+ *
+ * ## 为什么放 `<包根>/.grain-shadow/src/...`
+ *
+ * 镜像 `src/` 之后的相对结构，再用 tsconfig 的
+ *
+ *     "rootDirs": ["src", ".grain-shadow/src"]
+ *
+ * 把两个目录当成同一个\"虚拟根\"。这样影子里的 `./store` / `../utils`
+ * 会在 `src/` 和 `.grain-shadow/src/` 里**都**找一遍，照样解析回真实源码。
+ * （这条路子已验证：tsc 能正确报出影子文件里的类型错误。）
+ *
+ * `#/*` 这类别名由 tsconfig 的 `paths` 负责，和放哪儿无关。
+ *
+ * @param realPath 源 `.grain` 的绝对路径
+ * @returns 影子文件的绝对路径；不在 `src/` 下时退化成同目录
+ */
+export function shadowPathFor(realPath: string): string {
+    const parts = realPath.split(/[\\/]/);
+    const srcIndex = parts.lastIndexOf('src');
+
+    if (srcIndex < 0) {
+        // 不在 `src/` 下（很少见）：没法和 rootDirs 配合，就放同目录
+        return `${realPath}${SHADOW_SUFFIX}`;
+    }
+
+    const root = parts.slice(0, srcIndex).join(sep);
+    const inside = parts.slice(srcIndex + 1).join(sep);
+
+    return join(root, SHADOW_DIR, 'src', `${inside}${SHADOW_SUFFIX}`);
+}
+
+/** 影子文件对应的包根（放 `.grain-shadow` 的那一层）；没有 `src/` 时返回源目录 */
+export function packageRootOf(realPath: string): string {
+    const parts = realPath.split(/[\\/]/);
+    const srcIndex = parts.lastIndexOf('src');
+
+    return srcIndex < 0
+        ? dirname(realPath)
+        : parts.slice(0, srcIndex).join(sep);
+}
+
+/** 影子目录的根（`--clean` 和 gitignore 用） */
+export function shadowDirOf(realPath: string): string {
+    return join(packageRootOf(realPath), SHADOW_DIR);
+}
+
+/** 供 log / 报错用：影子相对于包根的短路径 */
+export function shadowRelative(realPath: string): string {
+    return relative(packageRootOf(realPath), shadowPathFor(realPath));
+}
 
 /**
  * 生成给 `tsc` / `eslint` / IDE 用的影子 TypeScript 文件内容。

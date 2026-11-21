@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { generateShadow, SHADOW_SUFFIX } from './shadow.ts';
+import {
+    generateShadow,
+    shadowPathFor,
+    SHADOW_DIR,
+    SHADOW_SUFFIX
+} from './shadow.ts';
 
 /*
  * 给 `tsc` / `eslint` 生成影子文件。
@@ -9,11 +14,21 @@ import { generateShadow, SHADOW_SUFFIX } from './shadow.ts';
  *     bun packages/compiler/shadow-cli.ts <目录>            # 生成
  *     bun packages/compiler/shadow-cli.ts <目录> --clean    # 只清理
  *
- * 影子文件和源文件同目录、固定后缀，所以 `tsc -p .` 会自动把它纳入检查
- *（前提是 tsconfig 的 `include` 覆盖了那个目录）。
+ * 影子写在 `<包根>/.grain-shadow/src/...`（镜像源码结构），配合 tsconfig 的
+ * `rootDirs: ["src", ".grain-shadow/src"]` 让里面的相对 import 解析回真实源码。
  */
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '.svelte-kit']);
+const SKIP_DIRS = new Set([
+    'node_modules',
+    'dist',
+    'build',
+    '.git',
+    '.grain-shadow',
+    '.svelte-kit'
+]);
+
+/** 上一版把影子放在源码同目录，这里顺带清掉 */
+const LEGACY_SUFFIX = '.grain.shadow.ts';
 
 const args = process.argv.slice(2);
 const clean = args.includes('--clean');
@@ -29,6 +44,13 @@ let written = 0;
 let removed = 0;
 let skipped = 0;
 
+const dropFile = (file: string): void => {
+    if (!fs.existsSync(file)) return;
+
+    fs.rmSync(file, { force: true });
+    removed += 1;
+};
+
 const walk = (dir: string): void => {
     let entries: fs.Dirent[];
 
@@ -42,32 +64,35 @@ const walk = (dir: string): void => {
         const full = path.join(dir, entry.name);
 
         if (entry.isDirectory()) {
+            if (entry.name === SHADOW_DIR) {
+                // `--clean` 时整个影子目录删掉；生成时跳过（里面不是源码）
+                if (clean) {
+                    fs.rmSync(full, { recursive: true, force: true });
+                    removed += 1;
+                }
+
+                continue;
+            }
+
             if (SKIP_DIRS.has(entry.name)) continue;
 
             walk(full);
             continue;
         }
 
-        // 影子文件自己：清理时删掉，生成时忽略
-        if (entry.name.endsWith(SHADOW_SUFFIX)) {
-            if (clean) {
-                fs.rmSync(full, { force: true });
-                removed += 1;
-            }
+        // 旧格式（和源码同目录）
+        if (entry.name.endsWith(LEGACY_SUFFIX)) {
+            dropFile(full);
 
             continue;
         }
 
         if (!entry.name.endsWith('.grain')) continue;
 
-        // `Foo.grain` -> `Foo.grain.shadow.ts`（去掉原后缀再加，别叠成 `.grain.grain`）
-        const shadowPath = full.replace(/\.grain$/, '') + SHADOW_SUFFIX;
+        const shadowPath = shadowPathFor(full);
 
         if (clean) {
-            if (fs.existsSync(shadowPath)) {
-                fs.rmSync(shadowPath, { force: true });
-                removed += 1;
-            }
+            dropFile(shadowPath);
 
             continue;
         }
@@ -77,12 +102,13 @@ const walk = (dir: string): void => {
 
         if (shadow === null) {
             // 没有 `<script>`（或解析不了）：别留下上一次的旧影子
-            if (fs.existsSync(shadowPath)) fs.rmSync(shadowPath, { force: true });
-
+            dropFile(shadowPath);
             skipped += 1;
+
             continue;
         }
 
+        fs.mkdirSync(path.dirname(shadowPath), { recursive: true });
         fs.writeFileSync(shadowPath, shadow, 'utf8');
         written += 1;
     }
@@ -91,7 +117,9 @@ const walk = (dir: string): void => {
 for (const root of roots) walk(path.resolve(root));
 
 if (clean) {
-    console.log(`已清理 ${removed} 个影子文件`);
+    console.log(`已清理 ${removed} 个影子（含 ${SHADOW_DIR} 目录）`);
 } else {
-    console.log(`生成 ${written} 个影子文件，跳过 ${skipped} 个（无 <script>）`);
+    console.log(
+        `生成 ${written} 个影子到 ${SHADOW_DIR}/，跳过 ${skipped} 个（无 <script>）`
+    );
 }

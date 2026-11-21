@@ -11,7 +11,7 @@ import {
     parse,
     readPaths,
     resolveAlias,
-    SHADOW_SUFFIX,
+    shadowPathFor,
     type CompileOptions,
     type CompileResult,
     type PathConfig,
@@ -487,11 +487,11 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
             if (shadowWritten.get(file) === shadow) return;
 
             shadowWritten.set(file, shadow);
-            writeFileSync(
-                file.replace(/\.grain$/, '') + SHADOW_SUFFIX,
-                shadow,
-                'utf8'
-            );
+
+            const target = shadowPathFor(file);
+
+            mkdirSync(dirname(target), { recursive: true });
+            writeFileSync(target, shadow, 'utf8');
         } catch {
             // 忽略
         }
