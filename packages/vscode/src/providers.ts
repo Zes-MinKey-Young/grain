@@ -165,12 +165,111 @@ function attributeItem(name: string, prop: ComponentProp, order: string): vscode
     return item;
 }
 
+/**
+ * 在项目所有 `.grain` 里找某个标识符。
+ *
+ * 先用不带 `g` 的正则粗筛（一次扫描，快），命中才 `openTextDocument` 定位
+ * 每一处 —— 大部分文件连正则都过不了，不用建文档对象。
+ *
+ * 不做缓存：项目里就几十个 `.grain`，读 + 正则是毫秒级；缓存反而要处理增删
+ * 改和 mtime。
+ */
+async function findGrainReferences(name: string): Promise<vscode.Location[]> {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const source = `(?<![.\\w$])${escaped}(?![\\w$])`;
+    const probe = new RegExp(source);
+    const scan = new RegExp(source, 'g');
+
+    let files: vscode.Uri[];
+
+    try {
+        files = await vscode.workspace.findFiles(
+            '**/*.grain',
+            '**/{node_modules,.grain-shadow,dist,build}/**'
+        );
+    } catch {
+        return [];
+    }
+
+    const found: vscode.Location[] = [];
+
+    for (const uri of files) {
+        let text: string;
+
+        try {
+            text = readFileSync(uri.fsPath, 'utf8');
+        } catch {
+            continue;
+        }
+
+        if (!probe.test(text)) continue;
+
+        let document: vscode.TextDocument;
+
+        try {
+            document = await vscode.workspace.openTextDocument(uri);
+        } catch {
+            continue;
+        }
+
+        for (const match of text.matchAll(scan)) {
+            const start = match.index ?? 0;
+
+            found.push(
+                new vscode.Location(
+                    uri,
+                    new vscode.Range(
+                        document.positionAt(start),
+                        document.positionAt(start + name.length)
+                    )
+                )
+            );
+        }
+    }
+
+    return found;
+}
+
 export function registerProviders(
     context: vscode.ExtensionContext,
     getAnalysis: (document: vscode.TextDocument) => Analysis | undefined,
     /** 语义高亮会比第一次分析来得更早，所以允许"要的时候现算" */
     ensureAnalysis: (document: vscode.TextDocument) => Analysis | undefined
 ): void {
+    /*
+     * 从 `.ts` 里对某个符号找引用时，把 `.grain` 里的用法也带上。
+     *
+     * VS Code 内置的 TS 语言服务不认识 `.grain` —— 它的 program 里只有
+     * `.ts/.js`（`.grain` 的虚拟 TS 是我们喂给自己那份语言服务的）。所以在
+     * `store.ts` 里对 `export const selectedNode` 按 Shift+F12 只能找到 `.ts`
+     * 那几处，`.grain` 里的 `import { selectedNode }` 和后续使用全被漏掉。
+     *
+     * VS Code 会把多个 provider 的结果合并显示，所以这里只负责补充。
+     */
+    context.subscriptions.push(
+        vscode.languages.registerReferenceProvider(
+            [
+                { scheme: 'file', language: 'typescript' },
+                { scheme: 'file', language: 'typescriptreact' },
+                { scheme: 'file', language: 'javascript' }
+            ],
+            {
+                async provideReferences(document, position) {
+                    const range = document.getWordRangeAtPosition(
+                        position,
+                        /[A-Za-z_$][\w$]*/
+                    );
+
+                    if (!range) return [];
+
+                    const name = document.getText(range);
+
+                    return name ? findGrainReferences(name) : [];
+                }
+            }
+        )
+    );
+
     context.subscriptions.push(
         vscode.languages.registerDocumentSemanticTokensProvider(
             SELECTOR,
