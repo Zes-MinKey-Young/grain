@@ -501,6 +501,16 @@ export interface SemanticProblem {
  */
 class TypeScriptService {
     private contents = new Map<string, string>();
+
+    /**
+     * 额外的 program 根（虚拟文件名）。
+     *
+     * `contents` 里只有**打开过**的文件；跨文件的「查找引用」需要整个项目都
+     * 在 program 里，否则 `store.ts` 上问一句只能得到打开过的那几个 `.grain`。
+     *
+     * 这里只放**文件名**，内容仍然走 `lazyVirtual` 按需铺 —— 省内存。
+     */
+    private extraRoots = new Set<string>();
     private versions = new Map<string, number>();
     /** 没打开过的 .grain 临时编出来的虚拟文件，按修改时间决定要不要重编 */
     private lazy = new Map<string, { text: string; mtime: number }>();
@@ -541,10 +551,15 @@ class TypeScriptService {
         const ts = getTs();
         const contents = this.contents;
         const versions = this.versions;
+        const roots = this.extraRoots;
 
         return {
             // 末尾那份是 `@graints/runtime` 的全局声明（项目不一定装了这个包）
-            getScriptFileNames: () => [...contents.keys(), RUNTIME_DECL_FILE],
+            getScriptFileNames: () => [
+                ...contents.keys(),
+                ...roots,
+                RUNTIME_DECL_FILE
+            ],
             getScriptVersion: (file) => {
                 const own = versions.get(file);
                 if (own !== undefined) return String(own);
@@ -858,6 +873,56 @@ class TypeScriptService {
                 start: reference.textSpan.start,
                 end: reference.textSpan.start + reference.textSpan.length
             }));
+    }
+
+    /**
+     * 跨文件引用（**不过滤**）。
+     *
+     * `references()` 只留同一文件 —— 那是给 `.grain` 内部找引用 / 重命名用的。
+     * 这里要的是"从 `store.ts` 出发，把整个项目里用到它的地方都捞出来"，
+     * 所以保留所有文件。
+     *
+     * 返回的 `file` 可能是 `.grain` 的**虚拟文件**（`Foo.grain.ts`），调用方用
+     * `realName()` 转回真实路径，再用虚拟文件的偏移直接定位 `.grain` —— 两者
+     * 一一对应，不用换算。
+     */
+    crossFileReferences(
+        file: string,
+        offset: number
+    ): Array<{ file: string; start: number; end: number }> {
+        const key = normalize(file);
+        const found = this.get().getReferencesAtPosition(key, offset) ?? [];
+
+        return found.map((reference) => ({
+            file: normalize(reference.fileName),
+            start: reference.textSpan.start,
+            end: reference.textSpan.start + reference.textSpan.length
+        }));
+    }
+
+    /**
+     * 把一批 `.grain` 登记成 program 根。
+     *
+     * 内容**不预先铺开**（`lazyVirtual` 按需生成），只登记虚拟文件名 —— 省内存。
+     * 会重建语言服务，所以只在第一次需要跨文件引用时调一次。
+     *
+     * @returns 是否真的加了新的（false = 之前就全在了，没重建）
+     */
+    addRoots(realFiles: string[]): boolean {
+        let added = false;
+
+        for (const file of realFiles) {
+            const key = virtualName(file);
+
+            if (this.extraRoots.has(key)) continue;
+
+            this.extraRoots.add(key);
+            added = true;
+        }
+
+        if (added) this.reset();
+
+        return added;
     }
 
     semanticProblems(file: string): SemanticProblem[] {

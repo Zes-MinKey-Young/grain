@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import * as vscode from 'vscode';
 
 import type { Analysis, ComponentProp } from './analysis.js';
-import type { Definition } from './typescript.js';
+import { realName, typescriptService, type Definition } from './typescript.js';
 import { attributesIn, identifierAt } from './ast-utils.js';
 import { log } from './log.js';
 
@@ -166,68 +166,28 @@ function attributeItem(name: string, prop: ComponentProp, order: string): vscode
 }
 
 /**
- * 在项目所有 `.grain` 里找某个标识符。
+ * 项目里的 `.grain` 有没有全部登记进语言服务的 program。
  *
- * 先用不带 `g` 的正则粗筛（一次扫描，快），命中才 `openTextDocument` 定位
- * 每一处 —— 大部分文件连正则都过不了，不用建文档对象。
- *
- * 不做缓存：项目里就几十个 `.grain`，读 + 正则是毫秒级；缓存反而要处理增删
- * 改和 mtime。
+ * 只做一次：`addRoots` 会重建语言服务，第一次 F12 会慢一点（铺开几十个
+ * 组件的虚拟文件），之后都走缓存。
  */
-async function findGrainReferences(name: string): Promise<vscode.Location[]> {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const source = `(?<![.\\w$])${escaped}(?![\\w$])`;
-    const probe = new RegExp(source);
-    const scan = new RegExp(source, 'g');
+let grainsRegistered = false;
 
-    let files: vscode.Uri[];
+async function ensureGrainsInProgram(): Promise<void> {
+    if (grainsRegistered) return;
+
+    grainsRegistered = true;
 
     try {
-        files = await vscode.workspace.findFiles(
+        const files = await vscode.workspace.findFiles(
             '**/*.grain',
             '**/{node_modules,.grain-shadow,dist,build}/**'
         );
+
+        typescriptService.addRoots(files.map((uri) => uri.fsPath));
     } catch {
-        return [];
+        // 拿不到工作区文件就退回"只用打开过的那些"，不阻断
     }
-
-    const found: vscode.Location[] = [];
-
-    for (const uri of files) {
-        let text: string;
-
-        try {
-            text = readFileSync(uri.fsPath, 'utf8');
-        } catch {
-            continue;
-        }
-
-        if (!probe.test(text)) continue;
-
-        let document: vscode.TextDocument;
-
-        try {
-            document = await vscode.workspace.openTextDocument(uri);
-        } catch {
-            continue;
-        }
-
-        for (const match of text.matchAll(scan)) {
-            const start = match.index ?? 0;
-
-            found.push(
-                new vscode.Location(
-                    uri,
-                    new vscode.Range(
-                        document.positionAt(start),
-                        document.positionAt(start + name.length)
-                    )
-                )
-            );
-        }
-    }
-
-    return found;
 }
 
 export function registerProviders(
@@ -255,16 +215,59 @@ export function registerProviders(
             ],
             {
                 async provideReferences(document, position) {
-                    const range = document.getWordRangeAtPosition(
-                        position,
-                        /[A-Za-z_$][\w$]*/
+                    await ensureGrainsInProgram();
+
+                    /*
+                     * 交给 TS 做语义分析 —— 比按名字扫精确得多：同名局部变量
+                     * 不会误报，`import { x as y }` 也能对上。
+                     */
+                    const found = typescriptService.crossFileReferences(
+                        document.uri.fsPath,
+                        document.offsetAt(position)
                     );
 
-                    if (!range) return [];
+                    const out: vscode.Location[] = [];
 
-                    const name = document.getText(range);
+                    for (const entry of found) {
+                        // 虚拟文件（`Foo.grain.ts`）-> 真实 `.grain`
+                        const real = realName(entry.file);
 
-                    return name ? findGrainReferences(name) : [];
+                        let text: string;
+
+                        try {
+                            text = readFileSync(real, 'utf8');
+                        } catch {
+                            continue;
+                        }
+
+                        /*
+                         * 虚拟文件末尾追加的宏声明 / `export {}` 偏移超出源码
+                         * 长度，那些不是真实位置，扔掉。
+                         */
+                        if (entry.end > text.length) continue;
+
+                        let target: vscode.TextDocument;
+
+                        try {
+                            target = await vscode.workspace.openTextDocument(
+                                vscode.Uri.file(real)
+                            );
+                        } catch {
+                            continue;
+                        }
+
+                        out.push(
+                            new vscode.Location(
+                                target.uri,
+                                new vscode.Range(
+                                    target.positionAt(entry.start),
+                                    target.positionAt(entry.end)
+                                )
+                            )
+                        );
+                    }
+
+                    return out;
                 }
             }
         )
