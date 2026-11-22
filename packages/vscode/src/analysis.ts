@@ -659,59 +659,66 @@ function loopBindingAt(nodes: readonly unknown[], source: string, offset: number
  * 循环头不铺进虚拟文件（它不是表达式），所以模板里一用 `item` 就"找不到名字"——
  * 补一个声明抵消掉。取的是循环头原文，两个阶段都拿得到。
  */
-function collectLoopNames(nodes: readonly unknown[]): Array<{ name: string; iterable: string | null }> {
-    const names = new Map<string, { name: string; iterable: string | null }>();
-    const pattern = /[A-Za-z_$][\w$]*/g;
-    const keywords = new Set(['const', 'let', 'var']);
-    /** 只认简单引用（`list` / `song.notes`）；复杂表达式退回 any */
-    const simpleRef = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/;
+/**
+ * 模板里要变成**结构代码**的地方。
+ *
+ * 目前只有 `{#for ...}` —— 它是唯一引入变量的模板结构：
+ *
+ * ```
+ * {#for error of errors}   →   for (const error of errors) {
+ * {/for}                   →   }
+ * ```
+ *
+ * 中间的 `error of errors` 原样保留（走正常表达式映射），所以 `error` 在虚拟
+ * 文件里有真实位置 —— F2 rename、go-to-definition 都能从 `{#for}` 那儿触发，
+ * 类型也由 TS 自己从 `errors` 推出来，不用再靠末尾 `declare const` 兜。
+ *
+ * `{#if}` 不引入变量，丢弃标记即可（条件表达式本来就在表达式列表里）。
+ */
+function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
+    const markers: Marker[] = [];
 
-    const visit = (node: unknown): void => {
-        const current = node as Record<string, unknown>;
+    const walk = (list: readonly TemplateNode[]): void => {
+        for (const node of list) {
+            if (node.type === 'ForBlock') {
+                markers.push(
+                    // `{#for ` → `for (const `
+                    { start: node.start, end: node.contentStart, text: 'for (const ' },
+                    // `error of errors` 原样保留（有映射，`error` 才有真实位置）
+                    { start: node.contentStart, end: node.contentEnd, text: '', keepSource: true },
+                    // 结尾的 `}` → `) {`
+                    { start: node.contentEnd, end: node.contentEnd + 1, text: ') {' },
+                    // `{/for}`（固定 6 字符）
+                    { start: node.end - 6, end: node.end, text: '}' }
+                );
 
-        if (current?.type === 'ForBlock' && typeof current.raw === 'string') {
-            // 循环头是 `item of list`：只看 `of` 左边那段（可能是 `[a, b]` / `{x}`）
-            const header = current.raw;
-            const parts = splitForHeader(header);
-            const binding = parts?.binding ?? header.split(/\s+of\s/)[0];
-            const rawIterable = parts?.iterable?.trim() ?? '';
+                /*
+                 * `{:else}` 分支不管：它被丢掉之后，那段内容还在 `for` 体内，
+                 * 作用域稍微大一点，但对类型检查没有影响 —— 不值得为此多生成
+                 * 一层 `if (false) { ... }`。
+                 */
+                walk(node.children);
+                if (node.fallback) walk(node.fallback.children);
 
-            /*
-             * 解构（`[a, b]` / `{ x }`）时每个变量对应元素的不同部分，不能统一
-             * 写 `(typeof list)[number]`，退回 any。
-             */
-            const destructuring = /^\s*[\[{]/.test(binding);
-            const iterable =
-                !destructuring && simpleRef.test(rawIterable) ? rawIterable : null;
-
-            for (const match of binding.matchAll(pattern)) {
-                if (keywords.has(match[0])) continue;
-
-                names.set(match[0], { name: match[0], iterable });
+                continue;
             }
-        }
 
-        /*
-         * 三个都要递归：
-         *   · `children`   —— 普通子节点 / `IfBlock` 的主分支 / `ForBlock` 的循环体
-         *   · `fallback`   —— `{#for}` 的 `{:else}`
-         *   · `alternates` —— `{#if}` 的 `{:else}` / `{:else if}`
-         *
-         * 漏掉 `alternates` 时，`{#if x} ... {:else} {#for item of list}` 里的
-         * 循环变量收集不到，虚拟文件不会补 `declare let item`，模板里用到就报
-         * `Cannot find name`（本该由循环变量遮蔽全局）。
-         */
-        for (const key of ['children', 'fallback', 'alternates'] as const) {
-            const next = current?.[key];
+            if (node.type === 'IfBlock') {
+                walk(node.children);
+                for (const alternate of node.alternates) walk(alternate.children);
 
-            if (Array.isArray(next)) next.forEach(visit);
-            else if (next) visit(next);
+                continue;
+            }
+
+            const children = (node as { children?: TemplateNode[] }).children;
+
+            if (Array.isArray(children)) walk(children);
         }
     };
 
-    nodes.forEach(visit);
+    walk(nodes);
 
-    return [...names.values()];
+    return markers;
 }
 
 /**
@@ -1626,9 +1633,11 @@ export function analyze(source: string, filename: string): Analysis {
         for (const name of topLevelNames(script?.content)) declaredTopLevel.add(name);
     }
 
-    const loops = stage
-        ? collectLoopNames(stage.template.children).filter((name) => !declaredTopLevel.has(name))
-        : [];
+    /*
+     * `{#for}` 变成真循环之后，循环变量的类型由 TS 从迭代对象推出来，
+     * 不再需要 `declare const x: (typeof list)[number]` 那套补丁。
+     */
+    const markers = stage ? collectMarkers(stage.template.children) : [];
 
     // 拼在虚拟文件末尾的东西（偏移超出源码长度）：
     //   - 循环变量 / bind:this 变量的声明，让它们能用
@@ -1663,14 +1672,7 @@ export function analyze(source: string, filename: string): Analysis {
      * 用 `declare const` 而不是 `declare let`：循环变量在块内是只读绑定，
      * 而且 `const` 的推断更贴近真实情况（防止模板里误赋值却没人报）。
      */
-    const loopDeclarations = loops.map((loop) =>
-        loop.iterable
-            ? `declare const ${loop.name}: (typeof ${loop.iterable})[number];`
-            : `declare let ${loop.name}: any;`
-    );
-
     const tailLines: string[] = [
-        ...loopDeclarations,
         // `$node` 和内置宏（`$store` / `$read`）的声明在 GRAIN_TYPE_SOURCE 里，全局可见
 
         // 只补 bind:this **自己声明**的变量；script 里已有的不重复声明
@@ -1703,7 +1705,7 @@ export function analyze(source: string, filename: string): Analysis {
     // 一句初始化 —— 那会让后面所有内容后移，语义高亮整体错位（`</script>` 上出现
     // JS 的着色）。现在改成不把 `bind:this` 的表达式铺进虚拟文件（见 collectExpressions），
     // 那个报错的前提就没了
-    const built = buildVirtual(source, scripts, regions, tailLines.join('\n'));
+    const built = buildVirtual(source, scripts, regions, markers, tailLines.join('\n'));
     const virtualText = built.text;
 
     typescriptService.update(virtual, virtualText, built.mappings);

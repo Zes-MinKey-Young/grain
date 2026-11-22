@@ -5,14 +5,18 @@ import { it, expect } from 'bun:test';
 import { analyze } from '../src/analysis.js';
 
 /**
- * `{#for}` 的循环变量要被收集并**带上类型**。
+ * `{#for}` 在虚拟文件里是**真循环**：
  *
- * 虚拟文件里模板区域是空白，循环体里的 `{item.id}` 得靠末尾补的
- * `declare const item: ...` 才能解析 —— 收不到就报 `Cannot find name`，
- * 类型给成 `any` 就丢掉了成员补全和类型检查。
+ * ```
+ * {#for item of items}   →   for (const item of items) {
+ * {/for}                 →   }
+ * ```
+ *
+ * 所以循环变量由 TS 自己推断（不用再补 `declare const x: ...`），
+ * F2 rename 也能从 `{#for}` 那儿触发。
  */
 
-it('collects loop vars from the main branch', () => {
+it('main branch becomes a real for-of', () => {
     const source = `<script>
     let items = $state<Array<{ id: number }>>([]);
 </script>
@@ -23,14 +27,16 @@ it('collects loop vars from the main branch', () => {
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    expect(virtual).toContain('declare const item: (typeof items)[number];');
+    expect(virtual).toContain('for (const item of items)');
+    // 没有残留的循环头标记，也没有补丁声明
+    expect(virtual).not.toContain('{#for');
+    expect(virtual).not.toContain('declare const item');
 });
 
-it('collects loop vars from an if/else branch', () => {
-    // 之前的坑：`collectLoopNames` 只递归 children / fallback，漏了
-    // IfBlock 的 alternates —— `{:else}` 里的 `{#for}` 完全收不到
+it('if/else branch also becomes a real for-of', () => {
+    // 之前的坑：`collectLoopNames` 漏了 IfBlock 的 alternates
     const source = `<script>
-    let errors = $state<Array<{ message: string; fixed: boolean }>>([]);
+    let errors = $state<Array<{ message: string }>>([]);
 </script>
 
 {#if errors.length === 0}
@@ -43,12 +49,10 @@ it('collects loop vars from an if/else branch', () => {
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    expect(virtual).toContain(
-        'declare const error: (typeof errors)[number];',
-    );
+    expect(virtual).toContain('for (const error of errors)');
 });
 
-it('collects loop vars from an else-if branch', () => {
+it('else-if branch also becomes a real for-of', () => {
     const source = `<script>
     let notes = $state<Array<{ id: number }>>([]);
 </script>
@@ -63,11 +67,11 @@ it('collects loop vars from an else-if branch', () => {
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    expect(virtual).toContain('declare const note: (typeof notes)[number];');
+    expect(virtual).toContain('for (const note of notes)');
 });
 
-it('falls back to any for destructuring', () => {
-    // `[a, b] of pairs` 里每个变量是元素的一部分，不能统一写 `(typeof pairs)[number]`
+it('destructuring stays destructuring', () => {
+    // 以前要退回 `declare let id: any`；现在是真循环，TS 原生支持解构
     const source = `<script>
     let pairs = $state<Array<[number, string]>>([]);
 </script>
@@ -78,11 +82,10 @@ it('falls back to any for destructuring', () => {
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    expect(virtual).toContain('declare let id: any;');
-    expect(virtual).toContain('declare let name: any;');
+    expect(virtual).toContain('for (const [id, name] of pairs)');
 });
 
-it('falls back to any for complex iterables', () => {
+it('complex iterables stay in the loop header', () => {
     const source = `<script>
     let items = $state<number[]>([]);
 </script>
@@ -93,5 +96,49 @@ it('falls back to any for complex iterables', () => {
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    expect(virtual).toContain('declare let item: any;');
+    expect(virtual).toContain('for (const item of items.filter((x) => x > 0))');
+    // 不能重复铺成 `for (...) (items.filter(...));`
+    expect(virtual.match(/items\.filter/g)?.length).toBe(1);
+});
+
+it('renaming from the for header reaches the body', () => {
+    const source = `<script>
+    let songs = $state([{ name: 'a' }]);
+</script>
+
+{#for song of songs}
+    <p>{song.name}</p>
+{/for}`;
+
+    const analysis = analyze(source, 'App.grain');
+
+    // 光标落在 `{#for song` 里那个 song 上
+    const at = source.indexOf('{#for ') + '{#for '.length;
+    const spans = analysis.rename(at);
+
+    // 至少要覆盖循环头那一处和块体里那处
+    expect(spans.length).toBeGreaterThanOrEqual(2);
+
+    const texts = spans.map((span) => source.slice(span.start, span.end));
+
+    expect(texts.every((text) => text === 'song')).toBe(true);
+});
+
+it('the loop variable resolves without a patch declaration', () => {
+    const source = `<script>
+    let songs = $state([{ name: 'a' }]);
+</script>
+
+{#for song of songs}
+    <p>{song.name}</p>
+{/for}`;
+
+    const analysis = analyze(source, 'App.grain');
+
+    // 源码里 `song` 那一处的类型：应该已经能推出来（不是 any）
+    const at = source.indexOf('song.name') + 'song.'.length;
+    const info = analysis.quickInfo(at);
+
+    expect(info?.text).toContain('name');
+    expect(info?.text).toContain('string');
 });

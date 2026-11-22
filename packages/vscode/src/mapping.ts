@@ -30,6 +30,37 @@ export interface VirtualFile {
     mappings: Mapping[];
 }
 
+/**
+ * 源码里要被替换成结构代码的一段。
+ *
+ * 只用于 `{#for ...}` —— 它是唯一**引入变量**的模板结构（`{#if}` 不引入，
+ * 标记丢掉就行，条件本身已经在表达式列表里）。
+ *
+ * `{#for error of errors} ... {/for}` 拆成三条：
+ *
+ * ```
+ * { start: 节点起点,   end: contentStart, text: 'for (const ' }   // `{#for `
+ * { start: contentEnd, end: contentEnd+1,  text: ') {' }          // 结尾的 `}`
+ * { start: 末尾-6,     end: 末尾,          text: '}' }             // `{/for}`
+ * ```
+ *
+ * 中间的 `error of errors` **不动**（走正常表达式映射），所以 `error` 在虚拟
+ * 文件里有真实位置 —— F2 rename 能从 `{#for}` 那儿触发。
+ */
+export interface Marker {
+    start: number;
+    end: number;
+    /** 替换成的文本；`keepSource` 为真时忽略 */
+    text: string;
+    /**
+     * 保留源码原文（而不是换成 `text`）。
+     *
+     * 用于 `{#for error of errors}` 中间那段 —— 它得**原样**出现在虚拟文件里，
+     * 才有位置可供 F2 / go-to-definition 使用。
+     */
+    keepSource?: boolean;
+}
+
 /** 段内线性缩放：把段的局部偏移换算到另一端 */
 function scale(
     offset: number,

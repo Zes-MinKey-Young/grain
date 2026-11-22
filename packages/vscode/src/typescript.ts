@@ -3,7 +3,13 @@
 import type * as TS from 'typescript';
 
 import { log } from './log.js';
-import { srcToVirt, virtToSrc, type Mapping, type VirtualFile } from './mapping.js';
+import {
+    srcToVirt,
+    virtToSrc,
+    type Mapping,
+    type Marker,
+    type VirtualFile
+} from './mapping.js';
 import {
     isRuntimeFile,
     RUNTIME_DECL_FILE,
@@ -357,25 +363,28 @@ export function buildVirtual(
     source: string,
     scripts: VirtualScript[],
     expressions: VirtualExpression[],
-    /** 追加在文件末尾的声明（循环变量之类）；放在末尾是为了不影响任何已有偏移 */
+    /** 结构代码（`{#for}` → `for (const x of y) {`） */
+    markers: Marker[] = [],
+    /** 追加在文件末尾的声明（宏之类） */
     tail = ''
 ): VirtualFile {
     /*
      * 拼接，而不是「等长铺开」。
      *
      * 只保留**能参与语义分析的东西**：`<script>` 原样、模板表达式包成
-     * `( ... );`。HTML 标签整个丢掉 —— 它们对类型检查没有贡献，留着只是
-     * 占位置。
+     * `( ... );`、`{#for}` 变成真循环。HTML 标签整个丢掉 —— 它们对类型检查
+     * 没有贡献，留着只是占位置。
      *
-     * 长度因此和源码对不上，位置靠 `mappings` 换算。好处是后面可以插入
-     * 结构代码（`{#for}` → `for (const x of y) {`）而不用再遵守等长。
+     * 长度因此和源码对不上，位置靠 `mappings` 换算。
      */
     interface Piece {
         srcStart: number;
         srcEnd: number;
         raw: string;
-        /** 模板表达式要包成语句，script 原样 */
+        /** 模板表达式要包成语句；script / 保留原文的 marker 不用 */
         statement: boolean;
+        /** 生成文本（不来自源码、没有映射）；为空表示用 `raw` */
+        generated: string | null;
     }
 
     const pieces: Piece[] = [];
@@ -387,20 +396,43 @@ export function buildVirtual(
             srcStart: script.contentStart,
             srcEnd: script.contentEnd,
             raw: script.raw,
-            statement: false
+            statement: false,
+            generated: null
         });
     }
 
+    /*
+     * 被 marker 覆盖的表达式不再单独铺 —— `{#for x of list}` 的 `list` 会被
+     * `collectExpressions` 单独收一条，而 marker 里已经把 `x of list` 整段
+     * 原样输出了，重复铺会变成 `for (const x of list)(list);`。
+     */
+    const covered = (offset: number): boolean =>
+        markers.some((marker) => offset >= marker.start && offset < marker.end);
+
     for (const expression of expressions) {
+        if (covered(expression.contentStart)) continue;
+
         pieces.push({
             srcStart: expression.contentStart,
             srcEnd: expression.contentEnd,
             raw: expression.raw,
-            statement: true
+            statement: true,
+            generated: null
         });
     }
 
-    // script 和表达式在源码里是交错的，按出现顺序排
+    for (const marker of markers) {
+        pieces.push({
+            srcStart: marker.start,
+            srcEnd: marker.end,
+            // `keepSource` 的那段要原样输出并参与映射
+            raw: source.slice(marker.start, marker.end),
+            statement: false,
+            generated: marker.keepSource ? null : marker.text
+        });
+    }
+
+    // 三类片段在源码里是交错的，按出现顺序排
     pieces.sort((a, b) => a.srcStart - b.srcStart);
 
     const parts: string[] = [];
@@ -414,8 +446,20 @@ export function buildVirtual(
     };
 
     for (const piece of pieces) {
-        // 段之间留一个换行，免得两段粘成一个词（`}(x)` 会被读成调用）
-        if (cursor > 0) emit('\n');
+        /*
+         * 段之间**不加换行**。
+         *
+         * 加换行会把 `for (const ` 和它后面那段 `song of songs` 拆开（`for (const`\n
+         * `song of songs` 里 `const` 后面直接换行，语法就断了）。不加也安全：
+         * 语句段自带分号（`(x);`），生成段以 `{` / `}` 结尾，直接接下一段不会
+         * 被解析成调用。
+         */
+        if (piece.generated !== null) {
+            // 纯生成代码：不对应任何源码位置，不记映射
+            emit(piece.generated);
+
+            continue;
+        }
 
         if (piece.statement) emit('(');
 
