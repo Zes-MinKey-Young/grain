@@ -89,7 +89,7 @@ const PARENT = `<script macro>
         void prop;
     }
 
-    const nameNode = $node($chartBinding("name"));
+    let nameNode = $node($chartBinding("name"));
 </script>
 
 <TextField bind:value={nameNode} />

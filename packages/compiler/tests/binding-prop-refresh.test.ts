@@ -51,7 +51,7 @@ const PARENT = `<script>
 
     let source = $state("");
 
-    const bound = $node({
+    let bound = $node({
         get: () => source,
         set: (v: string) => {
             source = v;

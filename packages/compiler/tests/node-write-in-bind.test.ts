@@ -34,7 +34,7 @@ const PAGE = `<script>
         seen = v;
     }
 
-    const node = $node({
+    let node = $node({
         get: () => seen,
         set: (v: string) => {
             report(v);

@@ -70,7 +70,7 @@ const inline = (shape: Shape): string => `<script>
 const hoisted = (shape: Shape): string => `<script>
     import Child from "./Child.grain";
 
-    const bound = $node({ ${members(shape)} });
+    ${shape.set ? "let" : "const"} bound = $node({ ${members(shape)} });
 </script>
 
 <Child bind:value={bound} />`;

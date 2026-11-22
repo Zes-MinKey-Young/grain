@@ -176,6 +176,33 @@ function readNode(
         );
     }
 
+    /*
+     * `const` / `let` 必须和「有没有 `set`」对上。
+     *
+     * 有 `set` 的绑定会**写回来**：编译产物里就是 `x = next`。对 `const` 来说
+     * 那是运行时错误（`Assignment to constant variable`），而且只有在用户真的
+     * 拖到那个控件上才炸 —— 编译期拦住划算得多。
+     *
+     * 反过来，没有 `set` 的绑定一次都不会写，`let` 只是让人误以为它会变。
+     */
+    const kind = (statement as TSESTree.VariableDeclaration).kind;
+
+    if (set && kind !== 'let') {
+        throw new ParseError(
+            '`$node(...)` with `set` writes the value back — declare it with `let`',
+            statement.range[0],
+            statement.range[1]
+        );
+    }
+
+    if (!set && kind !== 'const') {
+        throw new ParseError(
+            '`$node(...)` without `set` never writes back — declare it with `const`',
+            statement.range[0],
+            statement.range[1]
+        );
+    }
+
     // 注意用项的 `raw`（重新读出来的那段文本），不是它的偏移——
     // 那些偏移是相对传给 reparse 的文本的，拿来切源码会错位
     const sourceOf = (item: typeof get): string | null => (item ? item.raw : null);

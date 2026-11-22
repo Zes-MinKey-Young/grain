@@ -23,7 +23,7 @@ describe("bind: 到子组件 $bindable 时，绑定对象不能依赖 set 的返
 <script>
     let total = $state("");
 
-    const bound = $node({
+    let bound = $node({
         get: () => total,
         set: (v: string) => {
             total = v;
@@ -42,7 +42,7 @@ describe("bind: 到子组件 $bindable 时，绑定对象不能依赖 set 的返
 <script>
     let total = $state("hello");
 
-    const bound = $node({ get: () => total, set: (v: string) => { total = v; } });
+    let bound = $node({ get: () => total, set: (v: string) => { total = v; } });
 </script>
 <Child bind:value={bound} />
 `);

@@ -69,7 +69,7 @@ const HOISTED = `<script>
         total = v;
     }
 
-    const bound = $node({
+    let bound = $node({
         get: () => total,
         set: (next: string) => set(next),
         listen: (update: () => void) => { void update; },

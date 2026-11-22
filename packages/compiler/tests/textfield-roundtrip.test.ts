@@ -10,7 +10,7 @@ import { compile } from "..";
 /*
  * 复刻 KPA 谱面信息那条链路：
  *
- *   父：`const node = $node({ get, set: (v) => commit(v) })`，`commit` 里改状态
+ *   父：`let node = $node({ get, set: (v) => commit(v) })`，`commit` 里改状态
  *   子：`TextField` 的形状 —— `$bindable` + 聚焦草稿 + 失焦写回
  *
  * 重点是**失焦才写回**这条：输入过程中只动草稿，`blur` 时才 `value = next`。
@@ -79,7 +79,7 @@ const PARENT = `<script>
         calls += 1;
     }
 
-    const bound = $node({
+    let bound = $node({
         get: () => total,
         set: (next: string) => commit(next),
     });

@@ -45,7 +45,7 @@ const PAGE = `<script>
         return "b";
     }
 
-    const bound = $node({
+    let bound = $node({
         get: () => total,
         /* 故意不返回：返回值不该被任何人依赖 */
         set: (value: string) => {

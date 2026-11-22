@@ -71,7 +71,7 @@ const PARENT = `<script>
         return v;
     }
 
-    const bound = $node({
+    let bound = $node({
         get: () => total,
         set: (v: string) => remember(v),
     });
@@ -139,7 +139,7 @@ it("单行花括号体的 set 不应切碎产物", () => {
     const js = compile(
         `<script>
     let total = $state("hello");
-    const bound = $node({ get: () => total, set: (v: string) => { total = v; } });
+    let bound = $node({ get: () => total, set: (v: string) => { total = v; } });
 </script>
 
 <span>{bound}</span>`,

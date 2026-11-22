@@ -86,7 +86,7 @@ const PARENT = `<script macro>
         calls += 1;
     }
 
-    const nameNode = $node($fieldBinding("name"));
+    let nameNode = $node($fieldBinding("name"));
 </script>
 
 <Child bind:value={nameNode} />

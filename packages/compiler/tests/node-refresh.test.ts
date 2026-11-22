@@ -41,7 +41,7 @@ const PAGE = `<script>
     let source = $state("");
     let tick = 0;
 
-    const bound = $node({
+    let bound = $node({
         get: () => source,
         set: (v: string) => {
             source = v;

@@ -89,7 +89,7 @@ it('it works inside a $node getter', async () => {
     let count = $state(0);
     let items = $state([{ n: 1 }, { n: 2 }]);
 
-    let label = $node({ get: () => \`\${$untrack(count)} of \${items.length}\` });
+    const label = $node({ get: () => \`\${$untrack(count)} of \${items.length}\` });
 </script>
 <span>{label}</span>
 <button id="count" onclick={() => { count += 1; }}>count</button>
