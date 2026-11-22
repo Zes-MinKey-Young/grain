@@ -181,6 +181,44 @@ async function showCompiled(editor: vscode.TextEditor, kind: 'js' | 'css'): Prom
     await vscode.window.showTextDocument(document, { preview: false });
 }
 
+/**
+ * 把当前 `.grain` 的**虚拟 TypeScript** 摊开给人看。
+ *
+ * 语言服务看到的就是这份：`<script>` 原样、模板表达式铺成 `( ... );`、
+ * `{#for}` 变成真循环、末尾挂着 `__grain_bindable` 和各种检查语句。
+ * 诊断位置、hover、F2 全都基于它 —— 排查"为什么这里不报错 / 报错位置不对"
+ * 时，先看这一份比猜快得多。
+ *
+ * 用 `grain-output:` 这个 scheme，和编译产物共用一套 provider：只读、
+ * 不会提示保存，重新执行命令时已打开的标签页会跟着刷新。
+ */
+async function showVirtual(editor: vscode.TextEditor): Promise<void> {
+    /*
+     * 优先用缓存的那份 —— 它才是语言服务当前真正在看的内容。刚打开、还没
+     * 分析完时退回现编一份（等于未来的版本），总比什么都不给强。
+     */
+    const analysis =
+        cachedAnalysis(editor.document) ??
+        getAnalysisModule().analyze(
+            editor.document.getText(),
+            editor.document.uri.fsPath
+        );
+
+    const uri = vscode.Uri.from({
+        scheme: OUTPUT_SCHEME,
+        path: `${editor.document.uri.path}.virtual.ts`
+    });
+
+    outputs.set(uri, analysis.virtualText());
+
+    const document = await vscode.workspace.openTextDocument(uri);
+
+    await vscode.window.showTextDocument(document, {
+        preview: false,
+        viewColumn: vscode.ViewColumn.Beside
+    });
+}
+
 export function activate(context: vscode.ExtensionContext): void {
     // 无条件的：用来确认扩展到底有没有激活（「输出 → Grain」里看）
     log('extension activated', 'version', String(context.extension.packageJSON?.version ?? '?'));
@@ -372,6 +410,18 @@ export function activate(context: vscode.ExtensionContext): void {
      * 扩展内部状态一旦卡住（比如某个文档的分析结果再也不更新），重启窗口太重，
      * 跑这个命令就够。
      */
+    /** 摊开当前文件的虚拟 TypeScript（语言服务实际看到的内容） */
+    const virtualCommand = vscode.commands.registerCommand('grain.showVirtualFile', async () => {
+        const editor = vscode.window.activeTextEditor;
+
+        if (!editor || !isGrain(editor.document)) {
+            vscode.window.showWarningMessage('The current file is not a .grain file');
+            return;
+        }
+
+        await showVirtual(editor);
+    });
+
     const restartCommand = vscode.commands.registerCommand('grain.restartAnalysis', () => {
         for (const entry of analyses.values()) entry.analysis.dispose();
 
@@ -390,6 +440,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.workspace.registerTextDocumentContentProvider(OUTPUT_SCHEME, outputs),
         compileCommand('js'),
         compileCommand('css'),
+        virtualCommand,
         restartCommand
     );
 }

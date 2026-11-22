@@ -2,7 +2,7 @@
     "name": "grain-vscode",
     "displayName": "Grain.ts",
     "description": "Grain.ts language support: syntax highlighting, diagnostics, go-to-definition, hover, completion and component prop hints",
-    "version": "0.4.22",
+    "version": "0.4.23",
     "publisher": "grain-ts",
     "license": "MIT",
     "icon": "images/icon.png",
@@ -23,6 +23,7 @@
         "onLanguage:grain",
         "onCommand:grain.compileJs",
         "onCommand:grain.compileCss",
+        "onCommand:grain.showVirtualFile",
         "onCommand:grain.restartAnalysis"
     ],
     "contributes": {
@@ -84,6 +85,10 @@
             {
                 "command": "grain.compileCss",
                 "title": "Grain: Compile current file → CSS"
+            },
+            {
+                "command": "grain.showVirtualFile",
+                "title": "Grain: Show virtual TypeScript"
             },
             {
                 "command": "grain.restartAnalysis",
