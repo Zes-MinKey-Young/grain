@@ -1176,14 +1176,24 @@ function collectExpressions(
             case 'ForBlock': {
                 // 循环头本身（`item of history`）不是合法 TS，不铺；
                 // 但可迭代对象是个表达式，单独铺进去——这样在它上面跳转引用 / 补全也能用
-                const right = (current as { content?: { right?: { range?: [number, number] } } }).content?.right
-                    ?.range;
+                const right = (current as { content?: { right?: unknown } }).content?.right;
+                const range = (right as { range?: [number, number] } | undefined)?.range;
 
-                if (right) {
+                if (right && range) {
                     push({
-                        contentStart: right[0],
-                        contentEnd: right[1],
-                        raw: source.slice(right[0], right[1])
+                        contentStart: range[0],
+                        contentEnd: range[1],
+                        raw: source.slice(range[0], range[1]),
+                        /*
+                         * 必须带上 AST。
+                         *
+                         * `nameAt` / hover 拿的是 `expression.content` 去 walk 找
+                         * Identifier —— 少了它，`{#for x of list}` 的 `list` 上
+                         * 取不到名字（hover 空白、F2 报 `Cannot rename here`）。
+                         * 其它分支 push 的是整个模板 Expression 节点，天然有
+                         * `content`；这一条是手工搭的对象，容易漏。
+                         */
+                        content: right
                     });
                 }
 
@@ -1437,6 +1447,58 @@ function grainImportTargetAt(
     }
 
     return null;
+}
+
+/**
+ * 光标落在 `{#for x of list}` 的**绑定**上时，返回它的名字。
+ *
+ * 循环变量不属于任何 `Expression` —— `expressions` 里只有右侧那个 `list`。
+ * 所以 `nameAt` 原本的逻辑在头部取不到名字，表现为：
+ *
+ * - 块体里 `{x.xxx}` 上按 F2 正常（那是 expression）
+ * - 循环头 `{#for x ...}` 上按 F2 报 `Cannot rename here`
+ *
+ * 借 `ForOfStatement.left` 的 range 判断（`content.range` 是源码绝对偏移）。
+ */
+function forBindingAt(nodes: readonly TemplateNode[], offset: number): string | null {
+    let found: string | null = null;
+
+    const walk = (list: readonly TemplateNode[]): void => {
+        for (const node of list) {
+            if (found !== null) return;
+
+            if (node.type === 'ForBlock') {
+                const left = (node as unknown as { content?: { left?: unknown } }).content?.left;
+                const range = (left as { range?: [number, number] } | undefined)?.range;
+
+                if (left && range && offset >= range[0] && offset <= range[1]) {
+                    found = identifierAt(left, offset);
+
+                    return;
+                }
+
+                walk(node.children);
+                if (node.fallback) walk(node.fallback.children);
+
+                continue;
+            }
+
+            if (node.type === 'IfBlock') {
+                walk(node.children);
+                for (const alternate of node.alternates) walk(alternate.children);
+
+                continue;
+            }
+
+            const children = (node as { children?: TemplateNode[] }).children;
+
+            if (Array.isArray(children)) walk(children);
+        }
+    };
+
+    walk(nodes);
+
+    return found;
 }
 
 /** script 里 `import Foo from './Foo.grain'` 全收集起来 */
@@ -1734,8 +1796,16 @@ export function analyze(source: string, filename: string): Analysis {
             return thisBindings.find((item) => item.declared && item.name === name);
         },
 
-        /** 光标下的标识符名（script / module / onmount / 模板表达式 都算） */
+        /** 光标下的标识符名（script / module / onmount / 模板表达式 / 循环变量 都算） */
         nameAt(offset: number): string | null {
+            /*
+             * 先看 `{#for x of list}` 的绑定：它不是 expression，下面那条路径
+             * 覆盖不到，不看的话循环头上按 F2 会报 `Cannot rename here`。
+             */
+            const binding = forBindingAt(stage?.template.children ?? [], offset);
+
+            if (binding) return binding;
+
             const expression = expressions.find(
                 (item) => offset >= item.contentStart && offset <= item.contentEnd
             );

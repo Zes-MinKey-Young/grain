@@ -101,6 +101,48 @@ it('complex iterables stay in the loop header', () => {
     expect(virtual.match(/items\.filter/g)?.length).toBe(1);
 });
 
+it('the for header binding has a name (prepareRename needs it)', () => {
+    const source = `<script>
+    let songs = $state([{ name: 'a' }]);
+</script>
+
+{#for song of songs}
+    <p>{song.name}</p>
+{/for}`;
+
+    const analysis = analyze(source, 'App.grain');
+
+    // 光标落在 `{#for ` 后面那个 song 上
+    const at = source.indexOf('{#for ') + '{#for '.length;
+
+    // `prepareRename` 第一步就是取名字，取不到会抛 `Cannot rename here`
+    expect(analysis.nameAt(at)).toBe('song');
+
+    // 右侧那个 `songs` 仍然走 expression 那条路
+    expect(analysis.nameAt(source.indexOf('of songs') + 'of '.length)).toBe('songs');
+});
+
+it('prepareRename succeeds on the for header', () => {
+    // 用户报的原症状：块体内按 F2 正常，循环头上按 F2 报 `Cannot rename here`
+    const source = `<script>
+    let songs = $state([{ name: 'a' }]);
+</script>
+
+{#for song of songs}
+    <p>{song.name}</p>
+{/for}`;
+
+    const analysis = analyze(source, 'App.grain');
+    const at = source.indexOf('{#for ') + '{#for '.length;
+
+    // `prepareRename` 的三个条件，缺一就会抛 `Cannot rename here`
+    expect(analysis.nameAt(at)).toBe('song');
+
+    const found = analysis.rename(at);
+
+    expect(found.some((entry) => at >= entry.start && at <= entry.end)).toBe(true);
+});
+
 it('renaming from the for header reaches the body', () => {
     const source = `<script>
     let songs = $state([{ name: 'a' }]);
