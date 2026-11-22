@@ -166,6 +166,35 @@ function attributeItem(name: string, prop: ComponentProp, order: string): vscode
 }
 
 /**
+ * 用**磁盘内容**算行列，不用 `TextDocument.positionAt`。
+ *
+ * `positionAt` 基于 VS Code 内存里的文档。如果文件刚在磁盘上被改过、编辑器
+ * 还没 reload，两者内容会不同（实测 `+page.grain` 差了 20 个字符），算出来的
+ * 位置就指向别处 —— 表现是 peek 里高亮的范围错位。
+ *
+ * TS 读的也是磁盘内容，所以以磁盘为准。`Location` 被打开时 VS Code 会按
+ * 当时的磁盘内容解释行列，不会错。
+ *
+ * @param shift 文件带 BOM 时的补偿（VS Code 文档里 BOM 算一个字符）
+ */
+function positionInText(text: string, offset: number, shift: number): vscode.Position {
+    const limit = Math.min(offset, text.length);
+
+    let line = 0;
+    let lineStart = 0;
+
+    for (let index = 0; index < limit; index += 1) {
+        // `\n` 一个字符；`\r\n` 时 `\r` 只影响列，行从这里起算
+        if (text.charCodeAt(index) === 10) {
+            line += 1;
+            lineStart = index + 1;
+        }
+    }
+
+    return new vscode.Position(line, offset - lineStart + shift);
+}
+
+/**
  * 项目里的 `.grain` 有没有全部登记进语言服务的 program。
  *
  * 只做一次：`addRoots` 会重建语言服务，第一次 F12 会慢一点（铺开几十个
@@ -228,10 +257,20 @@ export function registerProviders(
 
                     const out: vscode.Location[] = [];
 
+                    /*
+                     * 排查用：光标处**被当成什么**（用户怀疑被认成 `writable`），
+                     * 以及文档长度和磁盘长度差多少（BOM 到底算不算一个字符）。
+                     */
+                    const wordRange = document.getWordRangeAtPosition(
+                        position,
+                        /[A-Za-z_$][\w$]*/
+                    );
+
                     log(
                         'references',
                         document.uri.fsPath,
                         'offset=' + document.offsetAt(position),
+                        'word=' + (wordRange ? JSON.stringify(document.getText(wordRange)) : 'null'),
                         'count=' + found.length
                     );
 
@@ -276,6 +315,8 @@ export function registerProviders(
                             '  ref',
                             entry.file,
                             entry.start + ':' + entry.end,
+                            'disk=' + text.length,
+                            'doc=' + target.getText().length,
                             'shift=' + shift,
                             JSON.stringify(text.slice(entry.start, entry.end))
                         );
@@ -284,8 +325,8 @@ export function registerProviders(
                             new vscode.Location(
                                 target.uri,
                                 new vscode.Range(
-                                    target.positionAt(entry.start + shift),
-                                    target.positionAt(entry.end + shift)
+                                    positionInText(text, entry.start, shift),
+                                    positionInText(text, entry.end, shift)
                                 )
                             )
                         );
