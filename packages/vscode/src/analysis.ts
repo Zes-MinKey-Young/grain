@@ -679,7 +679,17 @@ function collectLoopNames(nodes: readonly unknown[]): string[] {
             }
         }
 
-        for (const key of ['children', 'fallback'] as const) {
+        /*
+         * 三个都要递归：
+         *   · `children`   —— 普通子节点 / `IfBlock` 的主分支 / `ForBlock` 的循环体
+         *   · `fallback`   —— `{#for}` 的 `{:else}`
+         *   · `alternates` —— `{#if}` 的 `{:else}` / `{:else if}`
+         *
+         * 漏掉 `alternates` 时，`{#if x} ... {:else} {#for item of list}` 里的
+         * 循环变量收集不到，虚拟文件不会补 `declare let item`，模板里用到就报
+         * `Cannot find name`（本该由循环变量遮蔽全局）。
+         */
+        for (const key of ['children', 'fallback', 'alternates'] as const) {
             const next = current?.[key];
 
             if (Array.isArray(next)) next.forEach(visit);
