@@ -724,6 +724,25 @@ export function readBindingValue(parser: Parser): RawBindingValue {
          */
         if (closing && text.trim() === '') return finish(end);
 
+        /*
+         * 多套了一层花括号：`bind:value={{ get, set }}`。
+         *
+         * 绑定值的内容本来就会被当作**成员表**解析（`{ get: ..., set: ... }`），
+         * 再套一层就成了对象字面量里套对象字面量 —— 按成员表切分会错乱，静默
+         * 产出 `get: () => (get, set, v = n) => ` 这种垃圾（`set` 直接丢了），
+         * 编译期一声不响，运行时才炸。
+         *
+         * 这里直接拦掉。正常的写法只有两种：`{ get: ..., set: ... }`（成员表）
+         * 或 `{ 某个变量/表达式 }`（变量形式），都不会以 `{` 开头。
+         */
+        if (text.trimStart().startsWith('{')) {
+            parser.error(
+                '`bind:` 的值本身就是 `{ get, set }` 绑定对象，不用再套一层花括号 —— 写成 `bind:value={ get: ..., set: ... }`',
+                itemStart,
+                itemEnd
+            );
+        }
+
         const key = REGEX_BINDING_KEY.exec(text);
         const flag = key ? null : REGEX_BINDING_FLAG.exec(text);
         const call = key || flag ? null : REGEX_LISTEN_CALL.exec(text);
