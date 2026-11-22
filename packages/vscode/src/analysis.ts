@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 import {
     analyzeScript,
@@ -1534,6 +1534,124 @@ function importedComponents(script: Script | null, filename: string): Map<string
     return components;
 }
 
+/** 默认导入的本地名 → `.grain` 说明符原文（`bind:` 检查要写 `import type`） */
+function importSpecifiers(script: Script | null): Map<string, string> {
+    const map = new Map<string, string>();
+    if (!script) return map;
+
+    for (const statement of script.content.body) {
+        if (statement.type !== 'ImportDeclaration') continue;
+
+        const specifier = statement.source.value;
+
+        if (typeof specifier !== 'string' || !specifier.endsWith('.grain')) continue;
+
+        for (const item of statement.specifiers) {
+            const name = (item as { local?: { name?: string } }).local?.name;
+
+            if (name) map.set(name, specifier);
+        }
+    }
+
+    return map;
+}
+
+/**
+ * `bind:xxx={ ... }` 的类型检查项。
+ *
+ * 子组件的虚拟文件导出了 `__grain_bindable` —— 每个可绑定 prop 的**绑定形状**。
+ * 这里把模板里那个绑定对象 `satisfies` 它，剩下的交给 TS 自然校验：
+ *
+ * - `get` 返回值的类型不对
+ * - `set` 参数的类型不对
+ * - 多套一层花括号（`{{ get, set }}`，此时 get 返回的是对象）
+ *
+ * 比"编译器自己去读子组件源码、拼 `satisfies 类型字面量`"干净得多：类型沿着
+ * `import type` 自然追踪，子组件里引用的类型名也不用手工搬运。
+ *
+ * 返回的 `code` 拼在虚拟文件末尾，报错位置由 `start` / `end` 挪回模板。
+ */
+function collectBindChecks(
+    nodes: readonly unknown[],
+    components: Map<string, ComponentProp[]>,
+    specifiers: Map<string, string>,
+    filename: string
+): Array<{ code: string; importLine: string; start: number; end: number }> {
+    const found: Array<{ code: string; importLine: string; start: number; end: number }> = [];
+    const fromDir = dirname(filename);
+
+    const visit = (list: readonly unknown[]): void => {
+        for (const node of list) {
+            const current = node as Record<string, unknown>;
+
+            if (current?.type === 'element') {
+                const name = String(current.name ?? '');
+                const props = components.get(name);
+                const specifier = specifiers.get(name);
+
+                if (props && specifier) {
+                    const attributes = (current.attributes ?? {}) as Record<string, unknown>;
+
+                    for (const [key, value] of Object.entries(attributes)) {
+                        if (!key.startsWith('bind:') || key === 'bind:this') continue;
+                        if (typeof value !== 'object' || value === null) continue;
+
+                        const prop = props.find((item) => item.name === key.slice('bind:'.length));
+
+                        // 子组件没把这个 prop 声明成 `$bindable`，本来就不该双向绑定
+                        if (!prop?.bindable) continue;
+
+                        const binding = value as Record<string, unknown>;
+                        const get = binding.get as ExpressionRegion | undefined;
+
+                        // 只检查成员表形式；变量形式（`bind:value={n}`）走另一套
+                        if (!get) continue;
+
+                        const set = binding.set as ExpressionRegion | undefined;
+                        const listen = binding.listen as ExpressionRegion | undefined;
+
+                        /*
+                         * `import type` 写**相对路径**，不用原说明符。
+                         *
+                         * 原说明符可能是 `@kpa/ui/NumField.grain` —— 它靠
+                         * `package.json` 的 `exports` 映射，TS 在非 Bundler /
+                         * Node16 的解析模式下压根不认，虚拟文件里会解析失败，
+                         * `__grain_bindable` 退化成 `any`，检查等于没做。
+                         * 相对路径（`./NumField.grain`）走普通文件查找，必中。
+                         */
+                        const target = resolveGrainSpecifier(specifier, fromDir);
+
+                        if (!target) continue;
+
+                        const last = listen ?? set ?? get;
+                        const alias = `__bind$${found.length}`;
+                        const relativeSpecifier = `./${relative(fromDir, target).replace(/\\/g, '/')}`;
+
+                        found.push({
+                            code:
+                                `({ get: ${get.raw}, ` +
+                                `set: ${set?.raw ?? 'undefined'}, ` +
+                                `listen: ${listen?.raw ?? 'undefined'} }) ` +
+                                `satisfies ${alias}[${JSON.stringify(prop.name)}];`,
+                            importLine: `import type { __grain_bindable as ${alias} } from ${JSON.stringify(relativeSpecifier)};`,
+                            start: get.contentStart,
+                            end: last.contentEnd
+                        });
+                    }
+                }
+            }
+
+            const children = (current as { children?: unknown[] }).children;
+
+            if (Array.isArray(children)) visit(children);
+        }
+    };
+
+    visit(nodes);
+
+    return found;
+}
+
 function elementAt(nodes: TemplateNode[], offset: number): ElementInfo | null {
     for (const node of nodes) {
         // 单向绑定（模板插值 / 属性值的绑定值）：不是元素，跳过
@@ -1706,6 +1824,19 @@ export function analyze(source: string, filename: string): Analysis {
     //   - bind:this 的类型检查语句，让 TS 帮我们验类型
     //   - 兜底的默认导出，让这个虚拟文件一定是模块
     // 类型检查项：拼在虚拟文件末尾，报错位置挪回模板里对应那一处
+    /*
+     * `bind:xxx` 对子组件 prop 的类型检查：靠子组件虚拟文件导出的
+     * `__grain_bindable` 做 `satisfies`，让 TS 沿 import 自然追踪。
+     */
+    const bindChecks = stage
+        ? collectBindChecks(
+              stage.template.children,
+              components,
+              importSpecifiers(root?.script ?? null),
+              filename
+          )
+        : [];
+
     const checks: Array<{ code: string; start: number; end: number }> = [
         ...thisBindings.map((binding, index) => ({
             code: thisChecks(thisBindings)[index],
@@ -1716,6 +1847,11 @@ export function analyze(source: string, filename: string): Analysis {
             code: check.code,
             start: check.region.contentStart,
             end: check.region.contentEnd
+        })),
+        ...bindChecks.map((check) => ({
+            code: check.code,
+            start: check.start,
+            end: check.end
         })),
         // 宏展开出来的代码：拼在末尾，既给了正确的类型，报错也能映射回那个宏调用
         ...used.map(({ use, index }) => ({
@@ -1734,16 +1870,52 @@ export function analyze(source: string, filename: string): Analysis {
      * 用 `declare const` 而不是 `declare let`：循环变量在块内是只读绑定，
      * 而且 `const` 的推断更贴近真实情况（防止模板里误赋值却没人报）。
      */
+    /*
+     * 虚拟文件末尾的**头部**：
+     *
+     * - `bind:` 检查用的 `import type { __grain_bindable as __bind$N }`
+     * - 本组件的可绑定 prop 形状（别的组件 `satisfies` 它）
+     *
+     * 放在末尾而不是源码开头，是为了不动前面的偏移（整份虚拟文件靠
+     * `mappings` 定位，头部插内容会让所有映射重新算 —— 没必要）。
+     */
+    const bindableProps = propsOf(root?.script ?? null, source).filter((prop) => prop.bindable);
+
+    const headLines: string[] = [
+        ...bindChecks.map((check) => check.importLine),
+        ...(bindableProps.length
+            ? [
+                  'export type __grain_bindable = {',
+                  ...bindableProps.map(
+                      (prop) =>
+                          `    ${JSON.stringify(prop.name)}: { ` +
+                          `get: () => ${prop.type}; ` +
+                          `set?: (value: ${prop.type}) => void; ` +
+                          `listen?: (update: (value?: ${prop.type}) => void) => void; };`
+                  ),
+                  '};'
+              ]
+            : [])
+    ];
+
+    // 只补 bind:this **自己声明**的变量；script 里已有的不重复声明
+    const declaredBindings = thisBindings.filter((item) => item.declared);
+
     const tailLines: string[] = [
         // `$node` 和内置宏（`$store` / `$read`）的声明在 GRAIN_TYPE_SOURCE 里，全局可见
-
-        // 只补 bind:this **自己声明**的变量；script 里已有的不重复声明
-        ...thisBindings
-            .filter((item) => item.declared)
-            .map((item) => `declare let ${item.name}: ${item.type};`),
+        ...headLines,
+        ...declaredBindings.map((item) => `declare let ${item.name}: ${item.type};`),
         ...checks.map((check) => check.code),
         ...(hasDefaultExport(scripts) ? [] : [VIRTUAL_EXPORT])
     ];
+
+    /*
+     * 检查项从第几行开始，**显式记**。
+     *
+     * 原来是按 `tailLines.length - checks.length - 1` 倒推的 —— 头部加进来之后
+     * 那个算式就错了，报错会挪到别处去。
+     */
+    const checkStart = headLines.length + declaredBindings.length;
 
     // 末尾每一段在虚拟文件里的区间：报错要按它挪回模板里对应的位置
     const tailStart = source.length + 1;
@@ -1752,9 +1924,8 @@ export function analyze(source: string, filename: string): Analysis {
 
     for (const [index, line] of tailLines.entries()) {
         const to = cursor + line.length + 1;
+        const at = index - checkStart;
 
-        // 倒数 `checks.length` 行之前、声明之后那一段就是检查项
-        const at = index - (tailLines.length - checks.length - (hasDefaultExport(scripts) ? 0 : 1));
         if (at >= 0 && at < checks.length) {
             tailSpans.push({ from: cursor, to, start: checks[at].start, end: checks[at].end });
         }
