@@ -3,6 +3,7 @@
 import type * as TS from 'typescript';
 
 import { log } from './log.js';
+import { virtToSrc, type Mapping, type VirtualFile } from './mapping.js';
 import {
     isRuntimeFile,
     RUNTIME_DECL_FILE,
@@ -358,7 +359,7 @@ export function buildVirtual(
     expressions: VirtualExpression[],
     /** 追加在文件末尾的声明（循环变量之类）；放在末尾是为了不影响任何已有偏移 */
     tail = ''
-): string {
+): VirtualFile {
     let virtual = source.replace(/[^\n\r]/g, ' ');
 
     for (const script of scripts) {
@@ -401,7 +402,29 @@ export function buildVirtual(
             virtual.slice(semicolon ? end + 2 : end + 1);
     }
 
-    return tail ? `${virtual}\n${tail}` : virtual;
+    /*
+     * 目前是「等长铺开」：模板区域被替换成等长空白，脚本和表达式就地换掉，
+     * 所以偏移和源码一一对应 —— 用一条恒等映射就够。
+     *
+     * 下一步会把模板改成**真代码**（`{#for x of y}` → `for (const x of y) {`），
+     * 那时长度会对不上，这张表才会长出多段。现在先把管道打通。
+     */
+    const text = tail ? `${virtual}\n${tail}` : virtual;
+    const mappings: Mapping[] = [
+        { virtStart: 0, virtEnd: virtual.length, srcStart: 0, srcEnd: source.length },
+    ];
+
+    // 末尾追加的声明没有对应源码位置：挂到源码末尾，诊断落在那里
+    if (tail) {
+        mappings.push({
+            virtStart: virtual.length + 1,
+            virtEnd: text.length,
+            srcStart: source.length,
+            srcEnd: source.length,
+        });
+    }
+
+    return { text, mappings };
 }
 
 /**
@@ -511,6 +534,14 @@ class TypeScriptService {
      * 这里只放**文件名**，内容仍然走 `lazyVirtual` 按需铺 —— 省内存。
      */
     private extraRoots = new Set<string>();
+
+    /**
+     * 虚拟文件的位置映射。
+     *
+     * 只有虚拟文件有 —— 真实 `.ts` 的偏移不需要换算。`toSource()` 查不到就
+     * 原样返回，所以真实文件走这条路径也没有额外开销。
+     */
+    private mappings = new Map<string, Mapping[]>();
     private versions = new Map<string, number>();
     /** 没打开过的 .grain 临时编出来的虚拟文件，按修改时间决定要不要重编 */
     private lazy = new Map<string, { text: string; mtime: number }>();
@@ -787,12 +818,26 @@ class TypeScriptService {
         }
     }
 
-    update(file: string, content: string): void {
+    update(file: string, content: string, mappings?: Mapping[]): void {
         const key = normalize(file);
         if (this.contents.get(key) === content) return;
 
         this.contents.set(key, content);
         this.versions.set(key, (this.versions.get(key) ?? 1) + 1);
+
+        /*
+         * 映射表只对「虚拟文件」有意义：真实 `.ts` 不需要换算。
+         * 没传就清掉上一次的，免得用了过期的表。
+         */
+        if (mappings) this.mappings.set(key, mappings);
+        else this.mappings.delete(key);
+    }
+
+    /** 虚拟文件偏移 → 源码偏移（真实文件原样返回） */
+    toSource(file: string, offset: number): number {
+        const table = this.mappings.get(normalize(file));
+
+        return table ? virtToSrc(table, offset) : offset;
     }
 
     remove(file: string): void {
@@ -800,6 +845,7 @@ class TypeScriptService {
 
         this.contents.delete(key);
         this.versions.delete(key);
+        this.mappings.delete(key);
     }
 
     quickInfo(file: string, offset: number): QuickInfo | null {

@@ -1703,9 +1703,10 @@ export function analyze(source: string, filename: string): Analysis {
     // 一句初始化 —— 那会让后面所有内容后移，语义高亮整体错位（`</script>` 上出现
     // JS 的着色）。现在改成不把 `bind:this` 的表达式铺进虚拟文件（见 collectExpressions），
     // 那个报错的前提就没了
-    const virtualText = buildVirtual(source, scripts, regions, tailLines.join('\n'));
+    const built = buildVirtual(source, scripts, regions, tailLines.join('\n'));
+    const virtualText = built.text;
 
-    typescriptService.update(virtual, virtualText);
+    typescriptService.update(virtual, virtualText, built.mappings);
 
     return {
         root,
