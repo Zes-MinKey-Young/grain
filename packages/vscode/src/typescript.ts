@@ -174,7 +174,7 @@ declare function $bindable<T>(fallback?: T): T;
  */
 declare function $node<T>(value: {
     get: () => T;
-    set?: (value: any) => any;
+    set?: (value: T) => unknown;
     listen?: (update: (value?: any) => void) => void;
     active?: boolean;
 }): T;

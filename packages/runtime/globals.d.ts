@@ -162,7 +162,17 @@ declare function $bindable<T>(fallback?: T): T;
  */
 declare function $node<T>(value: {
     get: () => T;
-    set?: (value: any) => any;
+    /**
+     * `set` 收的必须是 `T`，**不能写 `any`**。
+     *
+     * 写 `any` 时，调用处任何标了真实参数类型的 `set`（`(id: number) => void`）
+     * 都会因参数逆变检查不过而匹配不上这个重载，于是静默退到下面的
+     * `$node<T>(value: T): T` —— `T` 变成整个对象字面量，
+     * `activeTabValue === tab.id` 这种比较就会报「no overlap」。
+     *
+     * 用 `unknown` 当返回值：`writable.set` 返回 T 之类的也能直接接。
+     */
+    set?: (value: T) => unknown;
     listen?: (update: (value?: any) => void) => void;
     active?: boolean;
 }): T;
