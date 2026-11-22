@@ -659,10 +659,12 @@ function loopBindingAt(nodes: readonly unknown[], source: string, offset: number
  * 循环头不铺进虚拟文件（它不是表达式），所以模板里一用 `item` 就"找不到名字"——
  * 补一个声明抵消掉。取的是循环头原文，两个阶段都拿得到。
  */
-function collectLoopNames(nodes: readonly unknown[]): string[] {
-    const names = new Set<string>();
+function collectLoopNames(nodes: readonly unknown[]): Array<{ name: string; iterable: string | null }> {
+    const names = new Map<string, { name: string; iterable: string | null }>();
     const pattern = /[A-Za-z_$][\w$]*/g;
     const keywords = new Set(['const', 'let', 'var']);
+    /** 只认简单引用（`list` / `song.notes`）；复杂表达式退回 any */
+    const simpleRef = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/;
 
     const visit = (node: unknown): void => {
         const current = node as Record<string, unknown>;
@@ -670,12 +672,22 @@ function collectLoopNames(nodes: readonly unknown[]): string[] {
         if (current?.type === 'ForBlock' && typeof current.raw === 'string') {
             // 循环头是 `item of list`：只看 `of` 左边那段（可能是 `[a, b]` / `{x}`）
             const header = current.raw;
-            const binding = splitForHeader(header)?.binding ?? header.split(/\s+of\s/)[0];
+            const parts = splitForHeader(header);
+            const binding = parts?.binding ?? header.split(/\s+of\s/)[0];
+            const rawIterable = parts?.iterable?.trim() ?? '';
+
+            /*
+             * 解构（`[a, b]` / `{ x }`）时每个变量对应元素的不同部分，不能统一
+             * 写 `(typeof list)[number]`，退回 any。
+             */
+            const destructuring = /^\s*[\[{]/.test(binding);
+            const iterable =
+                !destructuring && simpleRef.test(rawIterable) ? rawIterable : null;
 
             for (const match of binding.matchAll(pattern)) {
                 if (keywords.has(match[0])) continue;
 
-                names.add(match[0]);
+                names.set(match[0], { name: match[0], iterable });
             }
         }
 
@@ -699,7 +711,7 @@ function collectLoopNames(nodes: readonly unknown[]): string[] {
 
     nodes.forEach(visit);
 
-    return [...names];
+    return [...names.values()];
 }
 
 /**
@@ -1644,7 +1656,18 @@ export function analyze(source: string, filename: string): Analysis {
 
     // 循环变量的占位声明（`any`）。hover 到 `for` 里的表达式时会把它换成带类型的版本，
     // 所以留成单独一段，方便按原文替换
-    const loopDeclarations = loops.map((name) => `declare let ${name}: any;`);
+    /*
+     * 循环变量：能看出迭代对象就按元素类型声明，让模板里的 `item.xxx` 有成员
+     * 补全和类型检查；看不出（解构 / 复杂表达式）退回 `any`。
+     *
+     * 用 `declare const` 而不是 `declare let`：循环变量在块内是只读绑定，
+     * 而且 `const` 的推断更贴近真实情况（防止模板里误赋值却没人报）。
+     */
+    const loopDeclarations = loops.map((loop) =>
+        loop.iterable
+            ? `declare const ${loop.name}: (typeof ${loop.iterable})[number];`
+            : `declare let ${loop.name}: any;`
+    );
 
     const tailLines: string[] = [
         ...loopDeclarations,
