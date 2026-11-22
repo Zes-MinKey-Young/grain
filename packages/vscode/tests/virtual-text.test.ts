@@ -5,30 +5,23 @@ import { readFileSync } from 'node:fs';
 import { analyze } from '../src/analysis.js';
 
 /**
- * 虚拟文件的位置必须跟源码**一一对应** —— 语义高亮、hover、诊断的位置都靠它。
+ * 虚拟文件**不再**和源码等长 —— 它只保留能参与语义分析的东西（`<script>`
+ * 原文 + 模板表达式），HTML 标签整个丢掉。
  *
- * 只能就地替换（等长），不能往中间插东西。插过 `bind:this` 的初始化语句，结果
- * 后面全部后移、语义高亮整体错位（`</script>` 上出现了 JS 的着色）。
+ * 位置因此要靠 `mappings` 换算，下面的用例盯的就是这件事。
  */
 
-it('tags outside the scripts are blank in the virtual file', () => {
+it('tags are dropped from the virtual file', () => {
     const source = readFileSync('D:/zes/VSCode/Player/frontend/src/App.grain', 'utf8');
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    for (const tag of ['</script>', '<style>']) {
-        let at = source.indexOf(tag);
-
-        while (at !== -1) {
-            // 源码里是标签，虚拟文件里应该还是同样长度的空白
-            expect(virtual.slice(at, at + tag.length).trim()).toBe('');
-            expect(virtual.slice(0, at).length).toBe(at);
-
-            at = source.indexOf(tag, at + 1);
-        }
+    // 标签不再占位：虚拟文件里一个都找不到
+    for (const tag of ['</script>', '<style>', '<div']) {
+        expect(virtual.includes(tag)).toBe(false);
     }
 });
 
-it('the script bodies are copied in place', () => {
+it('script bodies survive and map back to source offsets', () => {
     const source = `<script>
     let count = $state(0);
 </script>
@@ -36,16 +29,19 @@ it('the script bodies are copied in place', () => {
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    // script 内容原样落在同样的偏移上
+    // 内容还在
     const body = 'let count = $state(0);';
-    const at = source.indexOf(body);
 
-    expect(virtual.slice(at, at + body.length)).toBe(body);
+    expect(virtual.includes(body)).toBe(true);
 
-    // 后面的模板区域仍然是空白（`{count}` 会被单独铺进来，标签本身不铺）
-    const tag = source.indexOf('</script>');
+    /*
+     * 但位置变了（前面的 `<script>` 被丢掉），所以用 quickInfo 验证映射：
+     * 源码里 `count` 那一处的类型应该能问到。
+     */
+    const at = source.indexOf(body) + body.indexOf('count');
+    const info = analyze(source, 'App.grain').quickInfo(at);
 
-    expect(virtual.slice(tag, tag + '</script>'.length).trim()).toBe('');
+    expect(info?.text.replace(/\s+/g, ' ')).toContain('count: number');
 });
 
 it('a derived local that lost its reactivity is not underlined any more', () => {

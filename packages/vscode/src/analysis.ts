@@ -1774,7 +1774,7 @@ export function analyze(source: string, filename: string): Analysis {
 
         classifications(): SemanticSpan[] {
             return [
-                ...typescriptService.classifications(virtual, source.length),
+                ...typescriptService.classifications(virtual),
                 ...componentSpans
             ];
         },
@@ -1848,7 +1848,11 @@ export function analyze(source: string, filename: string): Analysis {
                     (opens[opens.length - 1] ?? '').indexOf(binding!);
             }
 
-            typescriptService.update(virtual, virtualText + open + tail);
+            /*
+             * 传空映射表：这份临时文本的偏移**不是**源码偏移（末尾加了一堆
+             * 声明），`at` 直接就是它的位置，不需要换算。
+             */
+            typescriptService.update(virtual, virtualText + open + tail, []);
 
             try {
                 return typescriptService.quickInfo(virtual, at);
@@ -1857,7 +1861,7 @@ export function analyze(source: string, filename: string): Analysis {
                 // 必须放 finally —— 中间任何一步抛错都会把"加了临时声明的版本"永久留在
                 // 语言服务里，之后所有 hover / 补全 / 语义诊断都对着这份被污染的文本跑，
                 // 表现出来就是"报错一次之后再也不好使了"。
-                typescriptService.update(virtual, virtualText);
+                typescriptService.update(virtual, virtualText, built.mappings);
             }
         },
 

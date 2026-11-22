@@ -3,7 +3,7 @@
 import type * as TS from 'typescript';
 
 import { log } from './log.js';
-import { virtToSrc, type Mapping, type VirtualFile } from './mapping.js';
+import { srcToVirt, virtToSrc, type Mapping, type VirtualFile } from './mapping.js';
 import {
     isRuntimeFile,
     RUNTIME_DECL_FILE,
@@ -360,71 +360,103 @@ export function buildVirtual(
     /** 追加在文件末尾的声明（循环变量之类）；放在末尾是为了不影响任何已有偏移 */
     tail = ''
 ): VirtualFile {
-    let virtual = source.replace(/[^\n\r]/g, ' ');
+    /*
+     * 拼接，而不是「等长铺开」。
+     *
+     * 只保留**能参与语义分析的东西**：`<script>` 原样、模板表达式包成
+     * `( ... );`。HTML 标签整个丢掉 —— 它们对类型检查没有贡献，留着只是
+     * 占位置。
+     *
+     * 长度因此和源码对不上，位置靠 `mappings` 换算。好处是后面可以插入
+     * 结构代码（`{#for}` → `for (const x of y) {`）而不用再遵守等长。
+     */
+    interface Piece {
+        srcStart: number;
+        srcEnd: number;
+        raw: string;
+        /** 模板表达式要包成语句，script 原样 */
+        statement: boolean;
+    }
+
+    const pieces: Piece[] = [];
 
     for (const script of scripts) {
         if (!script) continue;
 
-        // 就地换掉 script 的内容 —— 必须**等长**，虚拟文件的位置才跟源码一一对应。
-        // 别在这里往后插东西（插过 `bind:this` 的初始化，结果语义高亮整体错位）
-        virtual = virtual.slice(0, script.contentStart) + script.raw + virtual.slice(script.contentEnd);
-    }
-
-    // 模板里的表达式也铺进来：语义高亮是 TS 给的，模板区域原来是纯空白，
-    // 拿不到分类（`onclick={() => ...}` 里的函数体就没高亮）。
-    //
-    // 用 `( ... );` 包成表达式语句让它合法：括号和分号写在原本是空白的位置上，
-    // 表达式本身还落在原来的 offset 上，不用做换算
-    for (const expression of expressions) {
-        const start = expression.contentStart;
-        const end = expression.contentEnd;
-
-        // 左右各得有一个空白位置放括号，而且不能踩到别的表达式 / script 上去
-        if (start === 0 || end >= virtual.length) continue;
-        if (virtual[start - 1] !== ' ' || virtual[end] !== ' ') continue;
-
-        // 分号必须有：`(...)` 后面紧跟下一个 `(...)` 时，JS 会把它解析成**调用** ——
-        // `(() => {...})\n(song.name)` 被读成"调用那个箭头函数，传一个参数"，
-        // 于是 TS 报 "Expected 0 arguments, but got 1."，而位置落在下面那个表达式上
-        // （红线跑到 `{song.name}` 那儿去）。ASI 在这儿不生效：换行不是触发条件，
-        // `)` 后面接 `(` 是合法的调用语法。
-        //
-        // 第二个位置只要是**空白**就拿来用，换行也算 —— 把它换成 `;` 只是让虚拟文件
-        // 少一个换行，字符偏移一个没错，TS 报的位置照样对得上
-        const semicolon = /\s/.test(virtual[end + 1] ?? '');
-
-        virtual =
-            virtual.slice(0, start - 1) +
-            '(' +
-            expression.raw +
-            ')' +
-            (semicolon ? ';' : '') +
-            virtual.slice(semicolon ? end + 2 : end + 1);
-    }
-
-    /*
-     * 目前是「等长铺开」：模板区域被替换成等长空白，脚本和表达式就地换掉，
-     * 所以偏移和源码一一对应 —— 用一条恒等映射就够。
-     *
-     * 下一步会把模板改成**真代码**（`{#for x of y}` → `for (const x of y) {`），
-     * 那时长度会对不上，这张表才会长出多段。现在先把管道打通。
-     */
-    const text = tail ? `${virtual}\n${tail}` : virtual;
-    const mappings: Mapping[] = [
-        { virtStart: 0, virtEnd: virtual.length, srcStart: 0, srcEnd: source.length },
-    ];
-
-    // 末尾追加的声明没有对应源码位置：挂到源码末尾，诊断落在那里
-    if (tail) {
-        mappings.push({
-            virtStart: virtual.length + 1,
-            virtEnd: text.length,
-            srcStart: source.length,
-            srcEnd: source.length,
+        pieces.push({
+            srcStart: script.contentStart,
+            srcEnd: script.contentEnd,
+            raw: script.raw,
+            statement: false
         });
     }
 
-    return { text, mappings };
+    for (const expression of expressions) {
+        pieces.push({
+            srcStart: expression.contentStart,
+            srcEnd: expression.contentEnd,
+            raw: expression.raw,
+            statement: true
+        });
+    }
+
+    // script 和表达式在源码里是交错的，按出现顺序排
+    pieces.sort((a, b) => a.srcStart - b.srcStart);
+
+    const parts: string[] = [];
+    const mappings: Mapping[] = [];
+
+    let cursor = 0;
+
+    const emit = (text: string): void => {
+        parts.push(text);
+        cursor += text.length;
+    };
+
+    for (const piece of pieces) {
+        // 段之间留一个换行，免得两段粘成一个词（`}(x)` 会被读成调用）
+        if (cursor > 0) emit('\n');
+
+        if (piece.statement) emit('(');
+
+        /*
+         * 映射只覆盖**用户写的那段**，不含外面补的括号 / 分号 —— 否则
+         * 括号上的诊断会映射到源码里相邻字符上，位置看起来"差一个"。
+         */
+        const start = cursor;
+
+        emit(piece.raw);
+
+        if (piece.statement) {
+            // 分号必须有：`(...)` 紧跟下一个 `(...)` 时会被解析成**调用**
+            emit(');');
+        }
+
+        mappings.push({
+            virtStart: start,
+            virtEnd: start + piece.raw.length,
+            srcStart: piece.srcStart,
+            srcEnd: piece.srcEnd
+        });
+    }
+
+    if (tail) {
+        emit('\n');
+
+        const start = cursor;
+
+        emit(tail);
+
+        // 末尾声明没有对应的源码位置：挂到源码末尾
+        mappings.push({
+            virtStart: start,
+            virtEnd: cursor,
+            srcStart: source.length,
+            srcEnd: source.length
+        });
+    }
+
+    return { text: parts.join(''), mappings };
 }
 
 /**
@@ -669,7 +701,7 @@ class TypeScriptService {
 
     /** script 里的补全，交给 TS 语言服务 */
     completions(file: string, offset: number): CompletionEntry[] {
-        const info = this.get().getCompletionsAtPosition(file, offset, {
+        const info = this.get().getCompletionsAtPosition(file, this.toVirtual(file, offset), {
             includeCompletionsForModuleExports: true,
             includeCompletionsWithInsertText: true
         });
@@ -695,7 +727,8 @@ class TypeScriptService {
      */
     memberCompletions(file: string, offset: number): CompletionEntry[] {
         const ts = getTs();
-        const dot = offset - 1;
+        // 先换算到虚拟文件，再往前找那个点号
+        const dot = this.toVirtual(file, offset) - 1;
 
         const program = this.get().getProgram();
         const sourceFile = program?.getSourceFile(file);
@@ -766,7 +799,7 @@ class TypeScriptService {
 
     /** 补全项的签名和文档（VS Code 选中某一项时才来要） */
     completionDetail(file: string, offset: number, name: string): CompletionDetail | null {
-        const details = this.get().getCompletionEntryDetails(file, offset, name, undefined, undefined, undefined, undefined);
+        const details = this.get().getCompletionEntryDetails(file, this.toVirtual(file, offset), name, undefined, undefined, undefined, undefined);
         if (!details) return null;
 
         const detail = details.displayParts?.map((part) => part.text).join('') ?? '';
@@ -781,12 +814,21 @@ class TypeScriptService {
      * 虚拟文件和原文件偏移一一对应，所以结果可以直接用。
      * 模板区域在虚拟文件里是空白，拿不到分类 —— 那边交给 TextMate。
      */
-    classifications(file: string, length: number): SemanticSpan[] {
+    /**
+     * 语义分类（高亮 token）。
+     *
+     * 范围用**虚拟文件**的长度问，结果再按映射表换回源码 —— 虚拟文件不再是
+     * 源码的等长镜像，这两步都不能省。
+     */
+    classifications(file: string): SemanticSpan[] {
         const ts = getTs();
         const service = this.get();
+        const key = normalize(file);
+        const table = this.mappings.get(key);
+        const length = this.contents.get(key)?.length ?? 0;
 
         const { spans } = service.getEncodedSemanticClassifications(
-            file,
+            key,
             { start: 0, length },
             ts.SemanticClassificationFormat.TwentyTwenty
         );
@@ -802,7 +844,12 @@ class TypeScriptService {
             const bits = encoded & 0xff;
             const modifiers = TOKEN_MODIFIER_NAMES.filter((_, index) => bits & (1 << index));
 
-            result.push({ start: spans[i], length: spans[i + 1], type, modifiers });
+            const virtStart = spans[i];
+            const virtEnd = virtStart + spans[i + 1];
+            const start = table ? virtToSrc(table, virtStart) : virtStart;
+            const end = table ? Math.max(start, virtToSrc(table, virtEnd)) : virtEnd;
+
+            result.push({ start, length: end - start, type, modifiers });
         }
 
         return result;
@@ -840,6 +887,34 @@ class TypeScriptService {
         return table ? virtToSrc(table, offset) : offset;
     }
 
+    /** 源码偏移 → 虚拟文件偏移（真实文件原样返回） */
+    toVirtual(file: string, offset: number): number {
+        const table = this.mappings.get(normalize(file));
+
+        return table ? srcToVirt(table, offset) : offset;
+    }
+
+    /**
+     * 把一批「虚拟文件里的位置」换回源码。
+     *
+     * 所有对外接口（definition / references / rename / semanticProblems）都走
+     * 这一步 —— 调用方拿到的一律是**源码偏移**，不需要知道映射存在。
+     */
+    private spansToSource<T extends { start: number; end: number }>(
+        file: string,
+        list: T[]
+    ): T[] {
+        const table = this.mappings.get(normalize(file));
+
+        if (!table) return list;
+
+        return list.map((entry) => {
+            const start = virtToSrc(table, entry.start);
+
+            return { ...entry, start, end: Math.max(start, virtToSrc(table, entry.end)) };
+        });
+    }
+
     remove(file: string): void {
         const key = normalize(file);
 
@@ -850,7 +925,7 @@ class TypeScriptService {
 
     quickInfo(file: string, offset: number): QuickInfo | null {
         const key = normalize(file);
-        const info = this.get().getQuickInfoAtPosition(key, offset);
+        const info = this.get().getQuickInfoAtPosition(key, this.toVirtual(file, offset));
         log('quickInfo', key, offset, '->', info ? 'hit' : 'miss');
 
         if (!info) return null;
@@ -869,16 +944,29 @@ class TypeScriptService {
      */
     definition(file: string, offset: number): Array<{ file: string | null; start: number; end: number }> {
         const key = normalize(file);
-        const found = this.get().getDefinitionAtPosition(key, offset) ?? [];
+        const found =
+            this.get().getDefinitionAtPosition(key, this.toVirtual(file, offset)) ?? [];
 
         return found.map((entry) => {
             const target = normalize(entry.fileName);
+            /*
+             * 位置要按**目标文件**的映射表换算 —— 跳到别的 `.grain` 时，
+             * 那是另一张表。
+             */
+            const table = this.mappings.get(target);
+            const start = table ? virtToSrc(table, entry.textSpan.start) : entry.textSpan.start;
+            const end = table
+                ? Math.max(
+                      start,
+                      virtToSrc(table, entry.textSpan.start + entry.textSpan.length)
+                  )
+                : entry.textSpan.start + entry.textSpan.length;
 
             return {
                 // 跳到别的 .grain 时给真实文件，不是它那份虚拟文件
                 file: target === key ? null : realName(target),
-                start: entry.textSpan.start,
-                end: entry.textSpan.start + entry.textSpan.length
+                start,
+                end
             };
         });
     }
@@ -891,16 +979,23 @@ class TypeScriptService {
      */
     renameLocations(file: string, offset: number): Array<{ start: number; end: number }> {
         const key = normalize(file);
-        const found = this.get().findRenameLocations(key, offset, false, false, {
-            providePrefixAndSuffixTextForRename: false
-        });
+        const found = this.get().findRenameLocations(
+            key,
+            this.toVirtual(file, offset),
+            false,
+            false,
+            { providePrefixAndSuffixTextForRename: false }
+        );
 
-        return (found ?? [])
-            .filter((location) => normalize(location.fileName) === key)
-            .map((location) => ({
-                start: location.textSpan.start,
-                end: location.textSpan.start + location.textSpan.length
-            }));
+        return this.spansToSource(
+            file,
+            (found ?? [])
+                .filter((location) => normalize(location.fileName) === key)
+                .map((location) => ({
+                    start: location.textSpan.start,
+                    end: location.textSpan.start + location.textSpan.length
+                }))
+        );
     }
 
     /**
@@ -911,14 +1006,17 @@ class TypeScriptService {
      */
     references(file: string, offset: number): Array<{ start: number; end: number }> {
         const key = normalize(file);
-        const found = this.get().getReferencesAtPosition(key, offset) ?? [];
+        const found = this.get().getReferencesAtPosition(key, this.toVirtual(file, offset)) ?? [];
 
-        return found
-            .filter((reference) => normalize(reference.fileName) === key)
-            .map((reference) => ({
-                start: reference.textSpan.start,
-                end: reference.textSpan.start + reference.textSpan.length
-            }));
+        return this.spansToSource(
+            file,
+            found
+                .filter((reference) => normalize(reference.fileName) === key)
+                .map((reference) => ({
+                    start: reference.textSpan.start,
+                    end: reference.textSpan.start + reference.textSpan.length
+                }))
+        );
     }
 
     /**
@@ -975,15 +1073,21 @@ class TypeScriptService {
         const ts = getTs();
         const key = normalize(file);
 
-        const problems = this.get()
-            .getSemanticDiagnostics(key)
-            .filter((diagnostic) => normalize(diagnostic.file?.fileName ?? '') === key)
-            .map((diagnostic) => {
-                const start = diagnostic.start ?? 0;
-                const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+        const problems = this.spansToSource(
+            file,
+            this.get()
+                .getSemanticDiagnostics(key)
+                .filter((diagnostic) => normalize(diagnostic.file?.fileName ?? '') === key)
+                .map((diagnostic) => {
+                    const start = diagnostic.start ?? 0;
+                    const message = ts.flattenDiagnosticMessageText(
+                        diagnostic.messageText,
+                        '\n'
+                    );
 
-                return { start, end: start + (diagnostic.length ?? 1), message };
-            });
+                    return { start, end: start + (diagnostic.length ?? 1), message };
+                })
+        );
 
         log('semantic', file, '->', problems.length, 'problems');
 
