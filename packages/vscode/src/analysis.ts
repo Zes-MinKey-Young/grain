@@ -704,8 +704,78 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
             }
 
             if (node.type === 'IfBlock') {
+                markers.push(
+                    // `{#if ` → `if (`
+                    { start: node.start, end: node.test.contentStart, text: 'if (' },
+                    // 条件原文保留（有映射），写错了能直接指回源码
+                    {
+                        start: node.test.contentStart,
+                        end: node.test.contentEnd,
+                        text: '',
+                        keepSource: true
+                    },
+                    // 条件后面那个 `}` → `) {`
+                    { start: node.test.contentEnd, end: node.test.contentEnd + 1, text: ') {\n' }
+                );
+
                 walk(node.children);
-                for (const alternate of node.alternates) walk(alternate.children);
+
+                for (const alternate of node.alternates) {
+                    /*
+                     * `{:else if x}` 开头到条件之前 → `} else if (`；
+                     * `{:else}`（固定 7 字符）→ `} else {`。
+                     */
+                    markers.push({
+                        start: alternate.start,
+                        end: alternate.test
+                            ? alternate.test.contentStart
+                            : alternate.start + 7,
+                        text: alternate.test ? '\n} else if (' : '\n} else {\n'
+                    });
+
+                    if (alternate.test) {
+                        markers.push({
+                            start: alternate.test.contentStart,
+                            end: alternate.test.contentEnd,
+                            text: '',
+                            keepSource: true
+                        });
+                        markers.push({
+                            start: alternate.test.contentEnd,
+                            end: alternate.test.contentEnd + 1,
+                            text: ') {\n'
+                        });
+                    }
+
+                    walk(alternate.children);
+                }
+
+                // `{/if}`（固定 6 字符）
+                markers.push({ start: node.end - 6, end: node.end, text: '\n}\n' });
+
+                continue;
+            }
+
+            /*
+             * 元素：包一层块，两端挂一句注释说明这是谁的。
+             *
+             * 纯结构代码 —— 块里的 `( expr );` 本来就是合法语句，所以对类型检查
+             * 没有影响；但摊开之后能看出和模板一样的层级，排查时不用再对行号。
+             */
+            if (node.type === 'element') {
+                const name = String(node.name ?? '');
+
+                markers.push({
+                    start: node.start,
+                    end: node.start,
+                    text: `{ /* ${name} */\n`
+                });
+                walk(node.children);
+                markers.push({
+                    start: node.end,
+                    end: node.end,
+                    text: `\n/* /${name} */ }\n`
+                });
 
                 continue;
             }
