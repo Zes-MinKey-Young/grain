@@ -166,35 +166,6 @@ function attributeItem(name: string, prop: ComponentProp, order: string): vscode
 }
 
 /**
- * 用**磁盘内容**算行列，不用 `TextDocument.positionAt`。
- *
- * `positionAt` 基于 VS Code 内存里的文档。如果文件刚在磁盘上被改过、编辑器
- * 还没 reload，两者内容会不同（实测 `+page.grain` 差了 20 个字符），算出来的
- * 位置就指向别处 —— 表现是 peek 里高亮的范围错位。
- *
- * TS 读的也是磁盘内容，所以以磁盘为准。`Location` 被打开时 VS Code 会按
- * 当时的磁盘内容解释行列，不会错。
- *
- * @param shift 文件带 BOM 时的补偿（VS Code 文档里 BOM 算一个字符）
- */
-function positionInText(text: string, offset: number, shift: number): vscode.Position {
-    const limit = Math.min(offset, text.length);
-
-    let line = 0;
-    let lineStart = 0;
-
-    for (let index = 0; index < limit; index += 1) {
-        // `\n` 一个字符；`\r\n` 时 `\r` 只影响列，行从这里起算
-        if (text.charCodeAt(index) === 10) {
-            line += 1;
-            lineStart = index + 1;
-        }
-    }
-
-    return new vscode.Position(line, offset - lineStart + shift);
-}
-
-/**
  * 项目里的 `.grain` 有没有全部登记进语言服务的 program。
  *
  * 只做一次：`addRoots` 会重建语言服务，第一次 F12 会慢一点（铺开几十个
@@ -247,6 +218,19 @@ export function registerProviders(
                     await ensureGrainsInProgram();
 
                     /*
+                     * **先把编辑器里的内容推给 TS**，再问引用。
+                     *
+                     * 否则两边是两个坐标系：`document.offsetAt(position)` 是内存
+                     * 文档的偏移，而 TS 读的是磁盘（`sys.readFile`）。实测
+                     * `store.ts` 磁盘 13689 字符、文档 13701 —— 差 12，光标落点
+                     * 整个漂掉，于是"在 activeSidebar 上按 F12 却去查 writable"。
+                     *
+                     * `update` 会改 `contents` + 版本号，TS 下次解析就用编辑器内容。
+                     * 未保存的编辑也能算对。
+                     */
+                    typescriptService.update(document.uri.fsPath, document.getText());
+
+                    /*
                      * 交给 TS 做语义分析 —— 比按名字扫精确得多：同名局部变量
                      * 不会误报，`import { x as y }` 也能对上。
                      */
@@ -278,29 +262,6 @@ export function registerProviders(
                         // 虚拟文件（`Foo.grain.ts`）-> 真实 `.grain`
                         const real = realName(entry.file);
 
-                        let raw: string;
-
-                        try {
-                            raw = readFileSync(real, 'utf8');
-                        } catch {
-                            continue;
-                        }
-
-                        /*
-                         * TS 的 `sys.readFile` 会 **strip BOM**，所以它给的
-                         * `textSpan` 偏移不含 BOM；而 VS Code 的文档把 BOM 当成
-                         * 一个 `\uFEFF` 字符。带 BOM 的文件（`store.ts` 就是）
-                         * 两者差 1，F12 会落在标识符**前面一个字符**上。
-                         */
-                        const shift = raw.startsWith('\uFEFF') ? 1 : 0;
-                        const text = shift ? raw.slice(1) : raw;
-
-                        /*
-                         * 虚拟文件末尾追加的宏声明 / `export {}` 偏移超出源码
-                         * 长度，那些不是真实位置，扔掉。
-                         */
-                        if (entry.end > text.length) continue;
-
                         let target: vscode.TextDocument;
 
                         try {
@@ -311,22 +272,32 @@ export function registerProviders(
                             continue;
                         }
 
+                        const text = target.getText();
+
+                        /*
+                         * 虚拟文件末尾追加的宏声明 / `export {}` 偏移超出源码
+                         * 长度，那些不是真实位置，扔掉。
+                         */
+                        if (entry.end > text.length) continue;
+
                         log(
                             '  ref',
                             entry.file,
                             entry.start + ':' + entry.end,
-                            'disk=' + text.length,
-                            'doc=' + target.getText().length,
-                            'shift=' + shift,
                             JSON.stringify(text.slice(entry.start, entry.end))
                         );
 
+                        /*
+                         * 用**文档**算位置：TS 那边的输入也是文档内容
+                         *（上面 `typescriptService.update` 推过去的），
+                         * 两个坐标系一致，`positionAt` 不会偏。
+                         */
                         out.push(
                             new vscode.Location(
                                 target.uri,
                                 new vscode.Range(
-                                    positionInText(text, entry.start, shift),
-                                    positionInText(text, entry.end, shift)
+                                    target.positionAt(entry.start),
+                                    target.positionAt(entry.end)
                                 )
                             )
                         );
