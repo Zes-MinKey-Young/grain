@@ -357,6 +357,8 @@ export interface VirtualExpression {
     contentStart: number;
     contentEnd: number;
     raw: string;
+    /** 铺进去时加在前面的缩进（按模板深度，取源文件的缩进写法） */
+    indent?: string;
 }
 
 export function buildVirtual(
@@ -385,6 +387,8 @@ export function buildVirtual(
         statement: boolean;
         /** 生成文本（不来自源码、没有映射）；为空表示用 `raw` */
         generated: string | null;
+        /** 模板表达式的缩进 */
+        indent?: string;
     }
 
     const pieces: Piece[] = [];
@@ -417,7 +421,8 @@ export function buildVirtual(
             srcEnd: expression.contentEnd,
             raw: expression.raw,
             statement: true,
-            generated: null
+            generated: null,
+            indent: expression.indent
         });
     }
 
@@ -460,6 +465,9 @@ export function buildVirtual(
 
             continue;
         }
+
+        // 模板里的表达式按所在深度缩进，和结构代码对齐
+        if (piece.statement && piece.indent) emit(piece.indent);
 
         if (piece.statement) emit('(');
 

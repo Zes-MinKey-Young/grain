@@ -675,21 +675,43 @@ function loopBindingAt(nodes: readonly unknown[], source: string, offset: number
  *
  * `{#if}` 不引入变量，丢弃标记即可（条件表达式本来就在表达式列表里）。
  */
-function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
+/**
+ * 源文件用的缩进单位。
+ *
+ * 取「最浅的一处缩进」—— `apps/desktop` 里是 4 空格、`packages/ui` 里也是 4，
+ * 但移动端有些文件是 2。缩进只是给人看的，取错了不影响任何检查，所以不去
+ * 数最常见的那个（那样反而容易在混排文件上挑错）。
+ */
+function detectIndent(source: string): string {
+    let unit: string | null = null;
+
+    for (const line of source.split('\n')) {
+        const match = /^([ \t]+)\S/.exec(line);
+
+        if (!match) continue;
+        if (unit === null || match[1].length < unit.length) unit = match[1];
+    }
+
+    return unit ?? '    ';
+}
+
+function collectMarkers(nodes: readonly TemplateNode[], indent = '    '): Marker[] {
     const markers: Marker[] = [];
 
-    const walk = (list: readonly TemplateNode[]): void => {
+    const pad = (depth: number): string => indent.repeat(depth);
+
+    const walk = (list: readonly TemplateNode[], depth = 0): void => {
         for (const node of list) {
             if (node.type === 'ForBlock') {
                 markers.push(
                     // `{#for ` → `for (const `
-                    { start: node.start, end: node.contentStart, text: 'for (const ' },
+                    { start: node.start, end: node.contentStart, text: `\n${pad(depth)}for (const ` },
                     // `error of errors` 原样保留（有映射，`error` 才有真实位置）
                     { start: node.contentStart, end: node.contentEnd, text: '', keepSource: true },
                     // 结尾的 `}` → `) {`
-                    { start: node.contentEnd, end: node.contentEnd + 1, text: ') {' },
+                    { start: node.contentEnd, end: node.contentEnd + 1, text: ') {\n' },
                     // `{/for}`（固定 6 字符）
-                    { start: node.end - 6, end: node.end, text: '}' }
+                    { start: node.end - 6, end: node.end, text: `\n${pad(depth)}}` }
                 );
 
                 /*
@@ -697,8 +719,8 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
                  * 作用域稍微大一点，但对类型检查没有影响 —— 不值得为此多生成
                  * 一层 `if (false) { ... }`。
                  */
-                walk(node.children);
-                if (node.fallback) walk(node.fallback.children);
+                walk(node.children, depth + 1);
+                if (node.fallback) walk(node.fallback.children, depth + 1);
 
                 continue;
             }
@@ -706,7 +728,7 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
             if (node.type === 'IfBlock') {
                 markers.push(
                     // `{#if ` → `if (`
-                    { start: node.start, end: node.test.contentStart, text: 'if (' },
+                    { start: node.start, end: node.test.contentStart, text: `\n${pad(depth)}if (` },
                     // 条件原文保留（有映射），写错了能直接指回源码
                     {
                         start: node.test.contentStart,
@@ -718,7 +740,7 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
                     { start: node.test.contentEnd, end: node.test.contentEnd + 1, text: ') {\n' }
                 );
 
-                walk(node.children);
+                walk(node.children, depth + 1);
 
                 for (const alternate of node.alternates) {
                     /*
@@ -730,7 +752,9 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
                         end: alternate.test
                             ? alternate.test.contentStart
                             : alternate.start + 7,
-                        text: alternate.test ? '\n} else if (' : '\n} else {\n'
+                        text: alternate.test
+                            ? `\n${pad(depth)}} else if (`
+                            : `\n${pad(depth)}} else {\n`
                     });
 
                     if (alternate.test) {
@@ -747,11 +771,15 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
                         });
                     }
 
-                    walk(alternate.children);
+                    walk(alternate.children, depth + 1);
                 }
 
                 // `{/if}`（固定 6 字符）
-                markers.push({ start: node.end - 6, end: node.end, text: '\n}\n' });
+                markers.push({
+                    start: node.end - 6,
+                    end: node.end,
+                    text: `\n${pad(depth)}}\n`
+                });
 
                 continue;
             }
@@ -768,13 +796,13 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
                 markers.push({
                     start: node.start,
                     end: node.start,
-                    text: `{ /* ${name} */\n`
+                    text: `\n${pad(depth)}{ /* ${name} */\n`
                 });
-                walk(node.children);
+                walk(node.children, depth + 1);
                 markers.push({
                     start: node.end,
                     end: node.end,
-                    text: `\n/* /${name} */ }\n`
+                    text: `\n${pad(depth)}/* /${name} */ }\n`
                 });
 
                 continue;
@@ -782,7 +810,7 @@ function collectMarkers(nodes: readonly TemplateNode[]): Marker[] {
 
             const children = (node as { children?: TemplateNode[] }).children;
 
-            if (Array.isArray(children)) walk(children);
+            if (Array.isArray(children)) walk(children, depth);
         }
     };
 
@@ -1165,6 +1193,8 @@ export interface ExpressionRegion {
     raw: string;
     /** 是绑定值里的哪一项；用来决定拼什么样的类型检查语句 */
     kind?: 'expression' | 'get' | 'set' | 'listen';
+    /** 铺进虚拟文件时加在前面的缩进（按模板深度） */
+    indent?: string;
 }
 
 function collectExpressions(
@@ -1176,23 +1206,27 @@ function collectExpressions(
      * 铺虚拟文件时要跳过（它是赋值目标，铺进去变成一次读取）；而 hover / 补全要用，
      * 所以那边照收。
      */
-    includeThis = true
+    includeThis = true,
+    /** 缩进单位（和 `collectMarkers` 用同一个，取源文件的写法） */
+    indent = '    '
 ): ExpressionRegion[] {
     const expressions: ExpressionRegion[] = [];
 
-    const push = (value: unknown): void => {
-        if (value) expressions.push(value as ExpressionRegion);
+    const pad = (depth: number): string => indent.repeat(depth);
+
+    const push = (value: unknown, depth = 0): void => {
+        if (value) expressions.push({ ...(value as ExpressionRegion), indent: pad(depth) });
     };
 
     const childrenOf = (node: Record<string, unknown>): unknown[] =>
         Array.isArray(node.children) ? (node.children as unknown[]) : [];
 
-    const visit = (node: unknown): void => {
+    const visit = (node: unknown, depth = 0): void => {
         const current = node as Record<string, unknown>;
 
         switch (current?.type) {
             case 'expression':
-                push(node);
+                push(node, depth);
                 break;
 
             case 'element':
@@ -1219,28 +1253,29 @@ function collectExpressions(
 
                                 expressions.push({
                                     ...(item as unknown as ExpressionRegion),
-                                    kind: key
+                                    kind: key,
+                                    indent: pad(depth + 1)
                                 });
                             }
 
                             continue;
                         }
 
-                        push(chunk);
+                        push(chunk, depth + 1);
                     }
                 }
 
-                childrenOf(current).forEach(visit);
+                childrenOf(current).forEach((child) => visit(child, depth + 1));
                 break;
 
             case 'IfBlock':
-                push(current.test);
+                push(current.test, depth);
                 for (const alternate of (current.alternates ?? []) as Array<Record<string, unknown>>) {
-                    if (alternate.test) push(alternate.test);
-                    childrenOf(alternate).forEach(visit);
+                    if (alternate.test) push(alternate.test, depth);
+                    childrenOf(alternate).forEach((child) => visit(child, depth + 1));
                 }
 
-                childrenOf(current).forEach(visit);
+                childrenOf(current).forEach((child) => visit(child, depth + 1));
                 break;
 
             case 'ForBlock': {
@@ -1264,19 +1299,19 @@ function collectExpressions(
                          * `content`；这一条是手工搭的对象，容易漏。
                          */
                         content: right
-                    });
+                    }, depth);
                 }
 
                 const fallback = current.fallback as Record<string, unknown> | null | undefined;
-                if (fallback) childrenOf(fallback).forEach(visit);
+                if (fallback) childrenOf(fallback).forEach((child) => visit(child, depth + 1));
 
-                childrenOf(current).forEach(visit);
+                childrenOf(current).forEach((child) => visit(child, depth + 1));
                 break;
             }
         }
     };
 
-    nodes.forEach(visit);
+    nodes.forEach((node) => visit(node));
 
     return expressions;
 }
@@ -1815,8 +1850,18 @@ export function analyze(source: string, filename: string): Analysis {
     // 两份：铺虚拟文件 / 判断光标位置用区间那份（解析失败时也有）；
     // 模板里 hover 找声明要 TS AST，只有完整解析成功才有
     // 给虚拟文件用：跳过 `bind:this`（它是赋值目标，铺进去会变成读取）
-    const regions = stage ? collectExpressions(stage.template.children, source, false) : [];
-    const expressions = (root ? collectExpressions(root.template.children, source) : []) as Expression[];
+    /*
+     * 缩进取源文件的写法 —— 虚拟文件摊开之后要能对着源码读，两边的层级
+     * 得用同一套缩进。`detectIndent` 取最浅的那处。
+     */
+    const indent = detectIndent(source);
+
+    const regions = stage
+        ? collectExpressions(stage.template.children, source, false, indent)
+        : [];
+    const expressions = (root
+        ? collectExpressions(root.template.children, source, true, indent)
+        : []) as Expression[];
     const components = importedComponents(root?.script ?? null, filename);
 
     // script / onmount 里声明过的函数：决定 `bind:this={grab}` 是回调还是变量
@@ -1887,7 +1932,7 @@ export function analyze(source: string, filename: string): Analysis {
      * `{#for}` 变成真循环之后，循环变量的类型由 TS 从迭代对象推出来，
      * 不再需要 `declare const x: (typeof list)[number]` 那套补丁。
      */
-    const markers = stage ? collectMarkers(stage.template.children) : [];
+    const markers = stage ? collectMarkers(stage.template.children, indent) : [];
 
     // 拼在虚拟文件末尾的东西（偏移超出源码长度）：
     //   - 循环变量 / bind:this 变量的声明，让它们能用
