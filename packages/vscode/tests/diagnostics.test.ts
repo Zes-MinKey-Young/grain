@@ -129,9 +129,13 @@ it('a multi-line handler is followed by a semicolon in the virtual file', () => 
 
     const virtual = analyze(source, 'App.grain').virtualText();
 
-    // the arrow function closes with `});` - the semicolon is what keeps the next
-    // line from being read as an argument list
-    expect(virtual).toContain('});');
+    /*
+     * 表达式后面必须跟着分号 —— 少了它，下一行的 `(` 会被读成调用。
+     *
+     * `on*` 属性的值现在还会带一句 `satisfies (...args: any[]) => any`
+     * （还原事件回调的上下文类型，否则参数算隐式 any），分号在那之后。
+     */
+    expect(virtual).toMatch(/\}\s*\)\s*(satisfies [^;]+)?;/);
 });
 
 it('borrow warnings come through the language service too', () => {

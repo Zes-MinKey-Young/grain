@@ -1242,6 +1242,14 @@ export interface ExpressionRegion {
     kind?: 'expression' | 'get' | 'set' | 'listen';
     /** 铺进虚拟文件时加在前面的缩进（按模板深度） */
     indent?: string;
+    /**
+     * 这个表达式来自哪个属性（`onclick` / `class` …）；模板插值为 undefined。
+     *
+     * 用途：`on*` 属性的值在源码里是有上下文类型的（`(e: MouseEvent) => void`），
+     * 但铺成独立语句之后上下文就丢了 —— `(e) => ...` 里的 `e` 会变成隐式 any，
+     * 真跑 tsc 时报一堆 `TS7006`（全是假报）。有了属性名才能按需还原上下文。
+     */
+    attribute?: string;
 }
 
 function collectExpressions(
@@ -1261,8 +1269,14 @@ function collectExpressions(
 
     const pad = (depth: number): string => indent.repeat(depth);
 
-    const push = (value: unknown, depth = 0): void => {
-        if (value) expressions.push({ ...(value as ExpressionRegion), indent: pad(depth) });
+    const push = (value: unknown, depth = 0, attribute?: string): void => {
+        if (!value) return;
+
+        expressions.push({
+            ...(value as ExpressionRegion),
+            indent: pad(depth),
+            ...(attribute ? { attribute } : {})
+        });
     };
 
     const childrenOf = (node: Record<string, unknown>): unknown[] =>
@@ -1308,7 +1322,7 @@ function collectExpressions(
                             continue;
                         }
 
-                        push(chunk, depth + 1);
+                        push(chunk, depth + 1, key);
                     }
                 }
 

@@ -359,6 +359,8 @@ export interface VirtualExpression {
     raw: string;
     /** 铺进去时加在前面的缩进（按模板深度，取源文件的缩进写法） */
     indent?: string;
+    /** 来自哪个属性（见 `ExpressionRegion.attribute`） */
+    attribute?: string;
 }
 
 export function buildVirtual(
@@ -389,6 +391,14 @@ export function buildVirtual(
         generated: string | null;
         /** 模板表达式的缩进 */
         indent?: string;
+        /**
+         * 来自 `on*` 属性（`onclick` / `oninput` …）。
+         *
+         * 这类值在源码里是有**上下文类型**的（`(e: MouseEvent) => void`），
+         * 但铺成独立语句之后上下文丢了，`(e) => ...` 里的 `e` 会变成隐式 any。
+         * 真跑 tsc 时报一堆 `TS7006`，全是假报。
+         */
+        event?: boolean;
     }
 
     const pieces: Piece[] = [];
@@ -422,7 +432,8 @@ export function buildVirtual(
             raw: expression.raw,
             statement: true,
             generated: null,
-            indent: expression.indent
+            indent: expression.indent,
+            event: expression.attribute?.startsWith('on') ?? false
         });
     }
 
@@ -480,8 +491,15 @@ export function buildVirtual(
         emit(piece.raw);
 
         if (piece.statement) {
-            // 分号必须有：`(...)` 紧跟下一个 `(...)` 时会被解析成**调用**
-            emit(');');
+            /*
+             * `on*` 属性的值应当是个函数。给它一个**宽松的函数上下文**
+             * （`(...args: any[]) => any`），参数就不算隐式 any 了 ——
+             * 否则 `(e) => ...` 在独立语句里没有上下文，真跑 tsc 会报一堆
+             * `TS7006`，而源码里它们本来是有 `MouseEvent` 这类类型的。
+             *
+             * 用 `satisfies` 而不是 `as`：判错只在这里，不切断表达式自身的类型。
+             */
+            emit(piece.event ? ') satisfies (...args: any[]) => any;' : ');');
         }
 
         mappings.push({
