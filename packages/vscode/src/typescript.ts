@@ -187,6 +187,27 @@ declare function $node(value: {
 declare function $node<T>(value: T): T;
 
 /**
+ * 虚拟文件里「一个 HTML 元素」的表示（只给类型检查用，运行时不存在）。
+ *
+ * 元素类型从 HTMLElementTagNameMap 拿 —— onclick 这类从 GlobalEventHandlers
+ * 继承来的属性自带精确签名，所以 onclick 的回调里那个 e 会推断成 MouseEvent，
+ * disabled 写错（比如传字符串）也会被拦下。
+ *
+ * props 的第二部分是兜底：class / style / 自定义属性不在元素接口上
+ * （DOM 里叫 className），不能因此报错。
+ *
+ * 第三个参数收 bind:xxx —— 类型直接取自元素自己的那个属性
+ * （input 的 value 是 string，input 的 checked 是 boolean）。
+ */
+declare function __grainElement<K extends string>(
+    tag: K,
+    props?: K extends keyof HTMLElementTagNameMap
+        ? Partial<HTMLElementTagNameMap[K]> & Record<string, unknown>
+        : Record<string, unknown>,
+    bind?: Record<string, unknown>
+): void;
+
+/**
  * Built-in macro: connects a cross-module \`writable\` to a binding — two-way.
  * Only usable as the value of \`bind:\`.
  *
@@ -361,6 +382,8 @@ export interface VirtualExpression {
     indent?: string;
     /** 来自哪个属性（见 `ExpressionRegion.attribute`） */
     attribute?: string;
+    /** 不加 `( ... );` 包装（元素属性值已经是对象字面量的一部分） */
+    bare?: boolean;
 }
 
 export function buildVirtual(
@@ -391,14 +414,8 @@ export function buildVirtual(
         generated: string | null;
         /** 模板表达式的缩进 */
         indent?: string;
-        /**
-         * 来自 `on*` 属性（`onclick` / `oninput` …）。
-         *
-         * 这类值在源码里是有**上下文类型**的（`(e: MouseEvent) => void`），
-         * 但铺成独立语句之后上下文丢了，`(e) => ...` 里的 `e` 会变成隐式 any。
-         * 真跑 tsc 时报一堆 `TS7006`，全是假报。
-         */
-        event?: boolean;
+        /** 不加 `( ... );` 包装 */
+        bare?: boolean;
     }
 
     const pieces: Piece[] = [];
@@ -433,7 +450,7 @@ export function buildVirtual(
             statement: true,
             generated: null,
             indent: expression.indent,
-            event: expression.attribute?.startsWith('on') ?? false
+            bare: expression.bare ?? false
         });
     }
 
@@ -477,10 +494,13 @@ export function buildVirtual(
             continue;
         }
 
-        // 模板里的表达式按所在深度缩进，和结构代码对齐
-        if (piece.statement && piece.indent) emit(piece.indent);
+        // 模板里的表达式按所在深度缩进，和结构代码对齐（`bare` 的紧跟属性名，不缩进）
+        if (piece.statement && piece.indent && !piece.bare) emit(piece.indent);
 
-        if (piece.statement) emit('(');
+        // `bare` 的那批已经是对象字面量的一部分（`{ onclick: 值 }`），不包装
+        const wrap = piece.statement && !piece.bare;
+
+        if (wrap) emit('(');
 
         /*
          * 映射只覆盖**用户写的那段**，不含外面补的括号 / 分号 —— 否则
@@ -490,17 +510,8 @@ export function buildVirtual(
 
         emit(piece.raw);
 
-        if (piece.statement) {
-            /*
-             * `on*` 属性的值应当是个函数。给它一个**宽松的函数上下文**
-             * （`(...args: any[]) => any`），参数就不算隐式 any 了 ——
-             * 否则 `(e) => ...` 在独立语句里没有上下文，真跑 tsc 会报一堆
-             * `TS7006`，而源码里它们本来是有 `MouseEvent` 这类类型的。
-             *
-             * 用 `satisfies` 而不是 `as`：判错只在这里，不切断表达式自身的类型。
-             */
-            emit(piece.event ? ') satisfies (...args: any[]) => any;' : ');');
-        }
+        // 分号必须有：`(...)` 紧跟下一个 `(...)` 时会被解析成**调用**
+        if (wrap) emit(');');
 
         mappings.push({
             virtStart: start,

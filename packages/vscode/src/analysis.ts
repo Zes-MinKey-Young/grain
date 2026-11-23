@@ -695,6 +695,78 @@ function detectIndent(source: string): string {
     return unit ?? '    ';
 }
 
+/** 标签头的结束位置（`>` 或 `/>` 里的 `>`），跳过引号和 `{}` 里的内容 */
+function headEndAt(source: string, from: number): number {
+    let at = from;
+    let depth = 0;
+    let quote = '';
+
+    while (at < source.length) {
+        const char = source[at];
+
+        if (quote) {
+            if (char === quote) quote = '';
+        } else if (char === '"' || char === "'") {
+            quote = char;
+        } else if (char === '{') {
+            depth += 1;
+        } else if (char === '}') {
+            depth -= 1;
+        } else if (char === '>' && depth === 0) {
+            return at;
+        }
+
+        at += 1;
+    }
+
+    return source.length;
+}
+
+/**
+ * 标签头里每个属性的位置：属性名从哪开始、值从哪开始。
+ *
+ * `ElementInfo` 只有标签本身的位置，没有逐属性的 —— 而把元素铺成
+ * `__grainElement("button", { onclick: ... })` 必须知道每个属性的边界。
+ *
+ * 用 `attributes` 的键顺序 + 在标签头里顺序 `indexOf` 找。够用：属性名不会
+ * 出现在别的属性值里（真出现了也就是位置偏一点，不致命）。
+ */
+function attributeSlots(
+    source: string,
+    element: { start: number; attributes?: Record<string, unknown> },
+    name: string,
+    headEnd: number
+): Array<{ name: string; start: number; valueStart: number; end: number }> {
+    const slots: Array<{ name: string; start: number; valueStart: number; end: number }> = [];
+    const names = Object.keys(element.attributes ?? {});
+
+    let cursor = element.start + 1 + name.length;
+
+    for (const name of names) {
+        const at = source.indexOf(name, cursor);
+
+        if (at === -1 || at >= headEnd) continue;
+
+        const eq = source.indexOf('=', at + name.length);
+
+        if (eq === -1 || eq >= headEnd) continue;
+
+        let valueStart = eq + 1;
+
+        while (valueStart < headEnd && /\s/.test(source[valueStart] ?? '')) valueStart += 1;
+
+        slots.push({ name, start: at, valueStart, end: headEnd });
+        cursor = valueStart;
+    }
+
+    // 每个属性一直到下一个属性开始为止（最后一个到标签头结束）
+    for (let index = 0; index < slots.length; index += 1) {
+        slots[index].end = index + 1 < slots.length ? slots[index + 1].start : headEnd;
+    }
+
+    return slots;
+}
+
 function collectMarkers(
     nodes: readonly TemplateNode[],
     source: string,
@@ -839,18 +911,106 @@ function collectMarkers(
              */
             if (node.type === 'element') {
                 const name = String(node.name ?? '');
+                /*
+                 * 模板节点上没有 `nameEnd`（那是 `ElementInfo` 的字段）——
+                 * 传 `undefined` 会让 `headEndAt` 直接扫到文件末尾，
+                 * 元素 marker 就覆盖了整段子节点（`{song.name}` 全被吃掉）。
+                 */
+                const headEnd = headEndAt(source, node.start + 1 + name.length);
+                const attributes = (node.attributes ?? {}) as Record<string, unknown>;
 
-                markers.push({
-                    start: node.start,
-                    end: node.start,
-                    text: `\n${pad(depth)}{ /* ${name} */\n`
+                /*
+                 * 元素铺成 `__grainElement("button", { onclick: (...) })`。
+                 *
+                 * 这样属性值就有了**上下文类型**：`onclick` 从
+                 * `Partial<HTMLButtonElement>` 拿到 `(e: MouseEvent) => any`，
+                 * `(e) => ...` 里的 `e` 自然推断成 `MouseEvent` —— 不用再靠
+                 * `satisfies (...args: any[]) => any` 那种宽松兜底。
+                 *
+                 * 第一版只收 `on*` 属性（值是表达式的那种）：
+                 * `class="..."` / `bind:xxx` / 布尔属性整段丢掉 —— 它们要么在
+                 * `Record<string, unknown>` 兜底里，要么走 `bindingChecks` 另一套。
+                 * 丢掉意味着 `expressions` 里对应的 region 也被 `covered()` 吃掉，
+                 * 不会变成裸表达式。
+                 */
+                const slots = attributeSlots(source, node, name, headEnd);
+
+                const kept = slots.filter((slot) => {
+                    if (!slot.name.startsWith('on')) return false;
+
+                    const value = attributes[slot.name] as
+                        | { contentStart?: number; contentEnd?: number }
+                        | undefined;
+
+                    return (
+                        typeof value?.contentStart === 'number' &&
+                        typeof value.contentEnd === 'number'
+                    );
                 });
+
+                /*
+                 * 被丢掉的属性也要占住区间 —— 否则它值里的**表达式**（比如
+                 * `class="item {currentSongIndex === idx ? 'on' : ''}"` 里那段）
+                 * 没有 marker 覆盖，就会残留在后面变成裸语句。
+                 */
+                const keptNames = new Set(kept.map((slot) => slot.name));
+
+                for (const slot of slots) {
+                    if (keptNames.has(slot.name)) continue;
+
+                    markers.push({ start: slot.start, end: slot.end, text: '' });
+                }
+
+                const call = `__grainElement(${JSON.stringify(name)}`;
+
+                if (kept.length === 0) {
+                    markers.push({
+                        start: node.start,
+                        end: headEnd + 1,
+                        text: `\n${pad(depth)}${call});\n`
+                    });
+                } else {
+                    markers.push({
+                        start: node.start,
+                        end: kept[0].valueStart,
+                        text: `\n${pad(depth)}${call}, {\n${pad(depth + 1)}${kept[0].name}: `
+                    });
+
+                    for (let index = 1; index < kept.length; index += 1) {
+                        const previous = attributes[kept[index - 1].name] as { contentEnd: number };
+
+                        markers.push({
+                            start: previous.contentEnd,
+                            end: kept[index].valueStart,
+                            text: `,\n${pad(depth + 1)}${kept[index].name}: `
+                        });
+                    }
+
+                    const last = attributes[kept[kept.length - 1].name] as { contentEnd: number };
+
+                    markers.push({
+                        start: last.contentEnd,
+                        end: headEnd + 1,
+                        text: `,\n${pad(depth)}});\n`
+                    });
+                }
+
                 walk(node.children, depth + 1);
-                markers.push({
-                    start: node.end,
-                    end: node.end,
-                    text: `\n${pad(depth)}/* /${name} */ }\n`
-                });
+
+                /*
+                 * 只清**闭合标签**（`</p>`），不能从 `headEnd + 1` 一路清到
+                 * `node.end` —— 那中间是子节点，清掉就等于把 `{song.name}`
+                 * 这类表达式吃了（rename / 诊断全都跟着丢）。
+                 *
+                 * 自闭合元素（`<input />`）里 `node.end === headEnd + 1`，
+                 * 夹一下就是空区间。
+                 */
+                const closingStart = Math.max(
+                    node.end - (name.length + 3),
+                    headEnd + 1
+                );
+
+                markers.push({ start: closingStart, end: node.end, text: '' });
 
                 continue;
             }
@@ -1245,11 +1405,18 @@ export interface ExpressionRegion {
     /**
      * 这个表达式来自哪个属性（`onclick` / `class` …）；模板插值为 undefined。
      *
-     * 用途：`on*` 属性的值在源码里是有上下文类型的（`(e: MouseEvent) => void`），
-     * 但铺成独立语句之后上下文就丢了 —— `(e) => ...` 里的 `e` 会变成隐式 any，
-     * 真跑 tsc 时报一堆 `TS7006`（全是假报）。有了属性名才能按需还原上下文。
+     * 用途：`on*` 属性的值在源码里是有上下文类型的（`(e: MouseEvent) => void`）。
+     * 铺成 `__grainElement("button", { onclick: ... })` 之后上下文也还是有的，
+     * 所以不再需要额外包装。
      */
     attribute?: string;
+    /**
+     * 铺进去时**不加** `( ... );` 包装。
+     *
+     * 元素属性已经是 `{ onclick: 值 }` 的一部分了 —— 再包成语句会变成
+     * `onclick: ((e) => ...);`（分号在对象字面量里是语法错误）。
+     */
+    bare?: boolean;
 }
 
 function collectExpressions(
@@ -1275,7 +1442,7 @@ function collectExpressions(
         expressions.push({
             ...(value as ExpressionRegion),
             indent: pad(depth),
-            ...(attribute ? { attribute } : {})
+            ...(attribute ? { attribute, bare: true } : {})
         });
     };
 
@@ -2071,6 +2238,15 @@ export function analyze(source: string, filename: string): Analysis {
 
     const headLines: string[] = [
         ...bindChecks.map((check) => check.importLine),
+        /*
+         * `__grainElement` 原本只声明在扩展的 `GRAIN_TYPE_SOURCE` 里（语言服务
+         * 全局可见），但影子文件被 `tsc` 读的时候没有那份 —— 不补的话
+         * `typecheck:grain` 会把每个元素调用都报成 `Cannot find name`。
+         *
+         * `declare function` 在多个文件里重复声明是合法的（全局增强），
+         * 所以每个虚拟文件各带一份没有副作用。
+         */
+        'declare function __grainElement<K extends string>(tag: K, props?: (K extends keyof HTMLElementTagNameMap ? Partial<HTMLElementTagNameMap[K]> & Record<string, unknown> : Record<string, unknown>), bind?: Record<string, unknown>): void;',
         ...(bindableProps.length
             ? [
                   'export type __grain_bindable = {',
