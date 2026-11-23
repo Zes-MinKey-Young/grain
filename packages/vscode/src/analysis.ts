@@ -695,21 +695,59 @@ function detectIndent(source: string): string {
     return unit ?? '    ';
 }
 
-function collectMarkers(nodes: readonly TemplateNode[], indent = '    '): Marker[] {
+function collectMarkers(
+    nodes: readonly TemplateNode[],
+    source: string,
+    indent = '    '
+): Marker[] {
     const markers: Marker[] = [];
 
     const pad = (depth: number): string => indent.repeat(depth);
 
+    /**
+     * `{#if cond}` / `{#for x of list}` 结尾那个 `}` 的位置。
+     *
+     * 不能直接信 `contentEnd`：条件里出现字符串字面量时（`evalKind === "expression"`），
+     * 它有时会停在结尾引号**之前**，于是 `[contentEnd, contentEnd+1)` 吃掉的是 `"` ——
+     * 产出 `if (expr === "expression) {`，语法直接断掉（语言服务只查语义，看不出来；
+     * 真跑 tsc 才炸）。往后找到第一个 `}` 最稳。
+     */
+    const closingBraceAt = (from: number): number => {
+        let at = from;
+
+        while (at < source.length && source[at] !== '}') at += 1;
+
+        return at;
+    };
+
     const walk = (list: readonly TemplateNode[], depth = 0): void => {
         for (const node of list) {
             if (node.type === 'ForBlock') {
+                const closeAt = closingBraceAt(node.contentEnd);
+
+                /*
+                 * `{#for x of list with key = x.id}` —— `with key = ...` 是 grain
+                 * 自己的语法，不是 TS。留着会变成
+                 * `for (const x of list with key = x.id)`，直接语法错误。
+                 *
+                 * 用 `content.right`（迭代对象）的结束位置切：它之后除了可选的
+                 * `with key = ...` 就没别的了，比在文本里搜 `with key` 稳。
+                 */
+                const right = (node as { content?: { right?: { range?: [number, number] } } })
+                    .content?.right;
+                const bindingEnd = Math.min(right?.range?.[1] ?? closeAt, closeAt);
+
                 markers.push(
                     // `{#for ` → `for (const `
                     { start: node.start, end: node.contentStart, text: `\n${pad(depth)}for (const ` },
                     // `error of errors` 原样保留（有映射，`error` 才有真实位置）
-                    { start: node.contentStart, end: node.contentEnd, text: '', keepSource: true },
+                    { start: node.contentStart, end: bindingEnd, text: '', keepSource: true },
+                    // `with key = ...` 整段丢掉
+                    ...(bindingEnd < closeAt
+                        ? [{ start: bindingEnd, end: closeAt, text: '' }]
+                        : []),
                     // 结尾的 `}` → `) {`
-                    { start: node.contentEnd, end: node.contentEnd + 1, text: ') {\n' },
+                    { start: closeAt, end: closeAt + 1, text: ') {\n' },
                     // `{/for}`（固定 6 字符）
                     { start: node.end - 6, end: node.end, text: `\n${pad(depth)}}` }
                 );
@@ -726,18 +764,25 @@ function collectMarkers(nodes: readonly TemplateNode[], indent = '    '): Marker
             }
 
             if (node.type === 'IfBlock') {
+                /*
+                 * `test.contentEnd` **不含最后一个字符** —— 条件是字符串字面量时
+                 * （`evalKind === "expression"`），它停在结尾引号上而不是之后。
+                 * 所以「保留原文」那段要一直覆盖到 `}` 之前，否则会吃掉引号。
+                 */
+                const closeAt = closingBraceAt(node.test.contentEnd);
+
                 markers.push(
                     // `{#if ` → `if (`
                     { start: node.start, end: node.test.contentStart, text: `\n${pad(depth)}if (` },
                     // 条件原文保留（有映射），写错了能直接指回源码
                     {
                         start: node.test.contentStart,
-                        end: node.test.contentEnd,
+                        end: closeAt,
                         text: '',
                         keepSource: true
                     },
                     // 条件后面那个 `}` → `) {`
-                    { start: node.test.contentEnd, end: node.test.contentEnd + 1, text: ') {\n' }
+                    { start: closeAt, end: closeAt + 1, text: ') {\n' }
                 );
 
                 walk(node.children, depth + 1);
@@ -758,15 +803,17 @@ function collectMarkers(nodes: readonly TemplateNode[], indent = '    '): Marker
                     });
 
                     if (alternate.test) {
+                        const branchClose = closingBraceAt(alternate.test.contentEnd);
+
                         markers.push({
                             start: alternate.test.contentStart,
-                            end: alternate.test.contentEnd,
+                            end: branchClose,
                             text: '',
                             keepSource: true
                         });
                         markers.push({
-                            start: alternate.test.contentEnd,
-                            end: alternate.test.contentEnd + 1,
+                            start: branchClose,
+                            end: branchClose + 1,
                             text: ') {\n'
                         });
                     }
@@ -1932,7 +1979,7 @@ export function analyze(source: string, filename: string): Analysis {
      * `{#for}` 变成真循环之后，循环变量的类型由 TS 从迭代对象推出来，
      * 不再需要 `declare const x: (typeof list)[number]` 那套补丁。
      */
-    const markers = stage ? collectMarkers(stage.template.children, indent) : [];
+    const markers = stage ? collectMarkers(stage.template.children, source, indent) : [];
 
     // 拼在虚拟文件末尾的东西（偏移超出源码长度）：
     //   - 循环变量 / bind:this 变量的声明，让它们能用
@@ -1970,7 +2017,19 @@ export function analyze(source: string, filename: string): Analysis {
         })),
         // 宏展开出来的代码：拼在末尾，既给了正确的类型，报错也能映射回那个宏调用
         ...used.map(({ use, index }) => ({
-            code: `var _macro$${index} = ${use.text};`,
+            /*
+             * 宏展开有两种形态：
+             *
+             * - 单个表达式（`$store(x)` → `x`）
+             * - **成员表**（`$chartBinding("name")` → `get: ..., set: ..., listen: ...`）
+             *
+             * 后一种直接接在 `=` 后面是语法错误（`var a = get : () => ...`）。
+             * 语言服务只查语义诊断，语法错不报，所以一直没暴露；合并到
+             * `typecheck:grain`（真跑 tsc）就会一次性冒出来。包成对象即可。
+             */
+            code: /^\s*(get|set|listen|unlisten|active)\s*:/.test(use.text)
+                ? `var _macro$${index} = { ${use.text} };`
+                : `var _macro$${index} = ${use.text};`,
             start: use.start,
             end: use.end
         }))
