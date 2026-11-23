@@ -72,15 +72,29 @@ export function findNodes(root: Root, source: string, reparse: MacroReparse): No
         if (!block) continue;
 
         for (const statement of block.content.body) {
-            if (statement.type === 'VariableDeclaration') {
-                for (const item of statement.declarations) {
+            /*
+             * `export const x = $node(...)` 外面包了一层 `ExportNamedDeclaration`。
+             *
+             * 只看 `statement.type === 'VariableDeclaration'` 会把它整条漏掉 ——
+             * 那样 `export const` + `set` 的运行时错误就能溜过检查。解包再比。
+             */
+            const declaration =
+                statement.type === 'ExportNamedDeclaration' &&
+                statement.declaration?.type === 'VariableDeclaration'
+                    ? statement.declaration
+                    : statement;
+
+            if (declaration.type === 'VariableDeclaration') {
+                for (const item of declaration.declarations) {
                     const init = item.init;
 
                     if (item.id.type !== 'Identifier' || !init) continue;
                     if (init.type !== 'CallExpression') continue;
                     if (init.callee.type !== 'Identifier' || init.callee.name !== '$node') continue;
 
-                    found.push(readNode(item.id.name, init, statement, source, reparse, root.replacements));
+                    found.push(
+                        readNode(item.id.name, init, declaration, source, reparse, root.replacements)
+                    );
                 }
             }
 

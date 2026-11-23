@@ -46,6 +46,30 @@ it('a plain expression $node is const too', () => {
     expect(() => run('const a = $node(1 + 1);')).not.toThrow();
 });
 
+/**
+ * `export const x = $node(...)` 外面包了一层 `ExportNamedDeclaration`。
+ *
+ * 早先 `findNodes` 只比 `statement.type === 'VariableDeclaration'`，这类声明
+ * 整条被漏掉 —— 规则看着生效，实际上 `export const` + `set` 能溜过去。
+ */
+it('export const with set is caught too', () => {
+    expect(() =>
+        run('export const a = $node({ get: () => 1, set: (v: number) => { void v; } });')
+    ).toThrow(/declare it with `let`/);
+});
+
+it('export let without set is caught too', () => {
+    expect(() => run('export let a = $node({ get: () => 1 });')).toThrow(
+        /declare it with `const`/
+    );
+});
+
+it('export const without set is fine', () => {
+    expect(() =>
+        run('export const a = $node({ get: () => 1 });')
+    ).not.toThrow();
+});
+
 it('a macro that expands to set counts as having set', () => {
     const source = `<script macro>
     function $binding(prop: string) {
