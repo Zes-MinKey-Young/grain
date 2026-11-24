@@ -24,10 +24,24 @@ export interface StyleWarning {
  *
  * 取自文件名 + 源码内容，内容不变则 id 不变（SSR / 客户端一致），
  * 也不依赖 `crypto`，浏览器里一样能算。
+ *
+ * **输入必须规范化**，否则同一个组件会算出两个 id：
+ *
+ * - `transform` 拿到的 id 来自 Vite，是**正斜杠**（`D:/a/b/Navigator.grain`）
+ * - `load` 拿到的 id 走了 `resolveAlias`，Windows 上是**反斜杠**
+ *
+ * 两者各算一次 → JS 里是 `grain-1x4w96w`、CSS 里是 `grain-1h6iw68` —— 样式
+ * 全对不上。dev 下 CSS 是内联注入、跟 JS 同源，所以看不出来；build 时 CSS
+ * 被提取成独立文件，才炸。
+ *
+ * 换行同理：某些工具会把 CRLF 折成 LF。
  */
 export function createScopeId(source: string, filename?: string): string {
     let hash = 5381;
-    const input = `${filename ?? ''}\n${source}`;
+
+    const normalizedPath = (filename ?? '').replace(/\\/g, '/').toLowerCase();
+    const normalizedSource = source.replace(/\r\n?/g, '\n');
+    const input = `${normalizedPath}\n${normalizedSource}`;
 
     for (let i = 0; i < input.length; i += 1) {
         hash = (hash * 33 + input.charCodeAt(i)) | 0;
