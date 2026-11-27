@@ -96,6 +96,41 @@ beforeEach(() => {
     };
 });
 
+/**
+ * 上一页的 `dispose` 抛错不能把导航带崩。
+ *
+ * 原实现是「先 `mounted?.()`、再 `target.textContent = ''`」，dispose 一抛，
+ * DOM 已经清空、新页面还没挂 —— 表现就是「点导航过去一片白，F5 才正常」
+ * （F5 时 `mounted` 是 null，走不到那句）。
+ */
+it('a throwing dispose does not block the next navigation', async () => {
+    pathname = '/';
+
+    const router = createRouter({
+        routes: [
+            {
+                path: '/',
+                page: function home() {
+                    return () => {
+                        throw new Error('dispose boom');
+                    };
+                } as unknown as Page
+            },
+            { path: '/record', page: page('/record') }
+        ],
+        target
+    });
+
+    router.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    pages.length = 0;
+    router.navigate('/record');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(pages).toEqual(['/record']);
+});
+
 it('normalizeBase', () => {
     expect(normalizeBase(undefined)).toBe('/');
     expect(normalizeBase('/')).toBe('/');

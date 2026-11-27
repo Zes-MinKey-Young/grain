@@ -173,6 +173,35 @@ export function joinBase(path: string, base: string): string {
  */
 let current: Router | null = null;
 
+/**
+ * 页面加载失败时把错误摊到页面上。
+ *
+ * 生产构建里 `render` 抛错本来只会留个空白的 `#app` —— 用户看到"白屏"，
+ * 控制台里的信息也没人会去开。这里直接把错误画出来，截图就能定位。
+ */
+function showLoadError(target: Element, path: string, error: unknown): void {
+    target.textContent = '';
+
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    const stack = error instanceof Error ? (error.stack ?? '') : '';
+
+    const box = document.createElement('pre');
+
+    box.style.cssText = [
+        'margin: 0',
+        'padding: 1.5em',
+        'box-sizing: border-box',
+        'overflow: auto',
+        'color: #c33',
+        'background: #fff',
+        'font: 13px/1.6 Consolas, monospace',
+        'white-space: pre-wrap'
+    ].join(';');
+
+    box.textContent = `页面加载失败\n\n路径: ${path}\n错误: ${message}\n\n${stack}`;
+    target.append(box);
+}
+
 /** 跳到某个路径（用当前路由器） */
 export function navigate(to: string, options?: { replace?: boolean }): void {
     current?.navigate(to, options);
@@ -210,7 +239,38 @@ export function createRouter(options: {
 
     let mounted: (() => void) | null = null;
 
+    /**
+     * 每次 render 的序号。
+     *
+     * 连续跳两次时，两个 `render` 会并发跑（各自 `await` 模块加载）。没有这个
+     * 序号的话，先发起的那个可能后完成，把后发起的内容覆盖掉。
+     */
+    let renderToken = 0;
+
+    /**
+     * 卸载上一个页面。
+     *
+     * `dispose` 是编译产物给的清理函数，里面可能访问已经失效的节点 / 监听器，
+     * 抛错很正常。它一抛就得让整个导航中断 —— 而 DOM 已经清过，结果就是
+     * 用户看到的"点导航过去一片白，F5 才正常"（F5 时 `mounted` 是 null，
+     * 压根走不到这句）。
+     */
+    const unmountPrevious = (): void => {
+        const dispose = mounted;
+
+        mounted = null;
+
+        if (!dispose) return;
+
+        try {
+            dispose();
+        } catch (error) {
+            console.error('[router] 上一个页面卸载时抛错', error);
+        }
+    };
+
     const render = async (path: string): Promise<void> => {
+        const token = ++renderToken;
         const found = match(routes, path);
 
         route.set({
@@ -221,37 +281,57 @@ export function createRouter(options: {
             fullPath: joinBase(path, base)
         });
 
-        // 上一个页面：编译产物可能返回 dispose，先调掉
-        mounted?.();
-        mounted = null;
-
-        target.textContent = '';
-
         if (!found) {
+            unmountPrevious();
+
+            target.textContent = '';
             fallback?.(target);
 
             return;
         }
 
-        const given = found.def.page;
-        // 同步组件直接用；`() => import(...)` 这种先取出来 —— 它拿到的是**模块命名空间**，
-        // 页面在 `.default` 上
-        const loaded = typeof given === 'function' && !('prototype' in given && (given as { prototype?: unknown }).prototype)
-            ? await (given as () => Page | Promise<Page>)()
-            : given;
+        try {
+            const given = found.def.page;
+            // 同步组件直接用；`() => import(...)` 这种先取出来 —— 它拿到的是**模块命名空间**，
+            // 页面在 `.default` 上
+            const loaded =
+                typeof given === 'function' &&
+                !('prototype' in given && (given as { prototype?: unknown }).prototype)
+                    ? await (given as () => Page | Promise<Page>)()
+                    : given;
 
-        const page = (
-            typeof loaded === 'function' ? loaded : (loaded as { default?: Page }).default
-        ) as Page | undefined;
+            // 加载期间又跳走了：这次的结果丢掉，别去动 DOM
+            if (token !== renderToken) return;
 
-        if (!page) return;
+            const page = (
+                typeof loaded === 'function' ? loaded : (loaded as { default?: Page }).default
+            ) as Page | undefined;
 
-        // 页面组件的 `<script>` 里可能有顶层 `await`（`create.async`），那 `mount`
-        // 返回的是 Promise — 等它建好再继续
-        const result = await (page(target) as unknown);
+            if (!page) return;
 
-        // 编译产物的 mount 返回一个 dispose（有的话）
-        if (typeof result === 'function') mounted = result as () => void;
+            /*
+             * 模块**拿到了**才动 DOM。
+             *
+             * 原来是先 `target.textContent = ''` 再 await —— 模块加载或挂载抛错时
+             * 页面已经是空的，表现就是「点导航过去一片白」。现在加载失败时旧页面
+             * 还在，至少能看见东西 + 下面那句错误提示。
+             */
+            unmountPrevious();
+
+            target.textContent = '';
+
+            // 页面组件的 `<script>` 里可能有顶层 `await`（`create.async`），那 `mount`
+            // 返回的是 Promise — 等它建好再继续
+            const result = await (page(target) as unknown);
+
+            // 编译产物的 mount 返回一个 dispose（有的话）
+            if (typeof result === 'function') mounted = result as () => void;
+        } catch (error) {
+            if (token !== renderToken) return;
+
+            console.error('[router] 页面加载失败', path, error);
+            showLoadError(target, path, error);
+        }
     };
 
     const navigate = (to: string, options?: { replace?: boolean }): void => {
