@@ -164,7 +164,8 @@ export function joinBase(path: string, base: string): string {
  *
  * @param options.routes 路由表（顺序敏感：前面的先匹配）
  * @param options.target 页面挂在哪
- * @param options.fallback 都没匹配上时挂什么（不给就留空）
+ * @param options.fallback 404 页。不给就画一个内置提示（路径 + 一句说明），
+ *   不会再出现"点进去一片白"这种分不清是 404 还是崩了的情况
  */
 /**
  * 最近 `start()` 过的那个路由器。
@@ -174,16 +175,26 @@ export function joinBase(path: string, base: string): string {
 let current: Router | null = null;
 
 /**
- * 页面加载失败时把错误摊到页面上。
+ * 往 `#app` 里画一段提示（404 / 加载失败共用）。
  *
- * 生产构建里 `render` 抛错本来只会留个空白的 `#app` —— 用户看到"白屏"，
- * 控制台里的信息也没人会去开。这里直接把错误画出来，截图就能定位。
+ * 没有 DOM 环境（测试、SSR）时退回纯 `textContent` —— 不至于因为
+ * `document.createElement` 不在就直接抛。
  */
-function showLoadError(target: Element, path: string, error: unknown): void {
+function renderNotice(target: Element, title: string, detail: string, color: string): void {
+    const text = `${title}\n\n${detail}`;
+
     target.textContent = '';
 
-    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    const stack = error instanceof Error ? (error.stack ?? '') : '';
+    const canPaint =
+        typeof document !== 'undefined' &&
+        typeof document.createElement === 'function' &&
+        typeof (target as Element).append === 'function';
+
+    if (!canPaint) {
+        target.textContent = text;
+
+        return;
+    }
 
     const box = document.createElement('pre');
 
@@ -192,14 +203,42 @@ function showLoadError(target: Element, path: string, error: unknown): void {
         'padding: 1.5em',
         'box-sizing: border-box',
         'overflow: auto',
-        'color: #c33',
+        `color: ${color}`,
         'background: #fff',
         'font: 13px/1.6 Consolas, monospace',
         'white-space: pre-wrap'
     ].join(';');
 
-    box.textContent = `页面加载失败\n\n路径: ${path}\n错误: ${message}\n\n${stack}`;
+    box.textContent = text;
     target.append(box);
+}
+
+/**
+ * 没有匹配的路由。
+ *
+ * 原来什么都不做 —— `#app` 被清空，用户看到一片白，还以为程序挂了。
+ * 应用想要自己的 404 页面就传 `fallback`，这里只做兜底。
+ */
+function showNotFound(target: Element, path: string, base: string): void {
+    renderNotice(
+        target,
+        '404 — 没有这个页面',
+        `路径: ${joinBase(path, base)}\n\n如果这是从站内链接点过来的，多半是那个 href 写错了。`,
+        '#666'
+    );
+}
+
+/**
+ * 页面加载失败时把错误摊到页面上。
+ *
+ * 生产构建里 `render` 抛错本来只会留个空白的 `#app` —— 用户看到"白屏"，
+ * 控制台里的信息也没人会去开。这里直接把错误画出来，截图就能定位。
+ */
+function showLoadError(target: Element, path: string, error: unknown): void {
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    const stack = error instanceof Error ? (error.stack ?? '') : '';
+
+    renderNotice(target, '页面加载失败', `路径: ${path}\n错误: ${message}\n\n${stack}`, '#c33');
 }
 
 /** 跳到某个路径（用当前路由器） */
@@ -285,7 +324,10 @@ export function createRouter(options: {
             unmountPrevious();
 
             target.textContent = '';
-            fallback?.(target);
+
+            // 应用配了自己的 404 就用它，否则给个兜底提示
+            if (fallback) fallback(target);
+            else showNotFound(target, path, base);
 
             return;
         }

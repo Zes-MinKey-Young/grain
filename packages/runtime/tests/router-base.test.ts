@@ -155,6 +155,42 @@ it('a relative href is resolved before matching', () => {
     expect(pushed).toEqual(['/record']);
 });
 
+/**
+ * 匹配不上的路由要给提示，不能静默清空 `#app`。
+ *
+ * 之前是 `target.textContent = ''` 之后什么都不做 —— 用户看到一片白，
+ * 分不清是"没这个页面"还是"程序挂了"。
+ */
+it('an unmatched path shows a fallback notice', async () => {
+    pathname = '/';
+
+    const router = createRouter({ routes, target });
+
+    router.navigate('/no-such-page');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(target.textContent).toContain('404');
+    expect(target.textContent).toContain('/no-such-page');
+});
+
+it('a custom fallback wins over the built-in notice', async () => {
+    pathname = '/';
+
+    let called = 0;
+
+    const router = createRouter({
+        routes,
+        target,
+        fallback: () => { called += 1; }
+    });
+
+    router.navigate('/no-such-page');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(called).toBe(1);
+    expect(target.textContent).toBe('');
+});
+
 it('normalizeBase', () => {
     expect(normalizeBase(undefined)).toBe('/');
     expect(normalizeBase('/')).toBe('/');
