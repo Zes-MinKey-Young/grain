@@ -166,6 +166,12 @@ export interface CompileResult {
     js: string;
     css: string;
     /**
+     * 本组件的 scope id（`grain-xxxxxx`）；没有 `<style>` 或 `<style global>` 时为 null。
+     *
+     * 打包器用它给注入的 `<style>` 打标记，路由卸载时按它精确清理。
+     */
+    scopeId: string | null;
+    /**
      * JS 的行级 sourcemap（映射回原始的 `.grain`）。
      *
      * 只映射"原样来自源码"的行（脚本体那些），生成出来的行留空 —— 浏览器会沿用
@@ -1544,6 +1550,7 @@ class Generator {
         return {
             js,
             css,
+            scopeId: this.scopeId,
             // 行级映射：DevTools 里才能看到原始的 `.grain` 行。
             // 锚点对着转译**前**的产物找（行数一致时更准：转译会改写类型标注等文本）
             map: createSourceMap(js, this.source, this.filename, this.anchors()),

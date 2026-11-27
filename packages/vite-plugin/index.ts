@@ -777,11 +777,30 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
                 return null;
             }
 
-            const { js, css, map } = await compileFile(file, code);
-            const cssImport = css ? `\nimport ${JSON.stringify(`${file}?${STYLE_QUERY}`)};` : '';
+            const { js, css, scopeId, map } = await compileFile(file, code);
+
+            /*
+             * 样式**内联进 JS**，不再 `import "?grain-style.css"` 交给 Vite 提取。
+             *
+             * 之前每个页面/组件会多一个 `_page-xxxx.css`，由 Vite 的 preload
+             * 动态插 `<link>`。问题在于 Vite 那套有个全局 `seen` 缓存：节点被
+             * `remove()` 之后它仍认为"已加载"，不会重新插 —— 路由切走再切回来
+             * 就丢样式，所以**卸载根本没法做**。
+             *
+             * 改成注入 `<style>` 之后：运行时每次都查 DOM（幂等），移除后重新
+             * 挂载能补回来；少几十个请求；样式和组件同生共死。
+             *
+             * 拼接位置在**末尾**：前面那行 `import` 会加上一行，放中间会让
+             * sourcemap 的行号整体错位。
+             */
+            const inject =
+                css && scopeId
+                    ? `\n__grain_append_styles(${JSON.stringify(scopeId)}, ${JSON.stringify(css)});` +
+                      `\nimport { appendStyles as __grain_append_styles } from ${JSON.stringify(runtime)};`
+                    : '';
 
             return {
-                code: js + cssImport + (isDev ? hmrSnippet(runtime) : ''),
+                code: js + inject + (isDev ? hmrSnippet(runtime) : ''),
                 // 行级映射，DevTools 里才看得到原始的 `.grain`。
                 // 源码地址走 `?grain-source`：那边是 `text/html`，Chrome 才会按 HTML 高亮
                 map: map && isDev ? { ...map, sources: [`${file}?${SOURCE_QUERY}`] } : map

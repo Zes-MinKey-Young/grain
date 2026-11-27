@@ -1819,6 +1819,13 @@ export type {
     Router
 } from './router.js';
 
+export {
+    appendStyles,
+    removeAllStyles,
+    removeStyles,
+    STYLE_ATTRIBUTE
+} from './styles.js';
+
 const UPDATER_HANDLER: ProxyHandler<UpdaterImpl> = {
     apply: (target, _this, args) => target.invoke(...(args as number[])),
     get: (target, key) => Reflect.get(target, key),
