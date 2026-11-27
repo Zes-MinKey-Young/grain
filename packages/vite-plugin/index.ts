@@ -53,6 +53,59 @@ const STYLE_BLOCK = /<style\b([^>]*)>([\s\S]*?)<\/style>/;
 /** `<style lang="less">` 里的 `lang` */
 const LANG_ATTRIBUTE = /\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/i;
 
+/** `<style>` 里的 `@import "x.css";` */
+const REGEX_IMPORT = /@import\s+(?:url\(\s*)?["']([^"')]+)["']\s*\)?\s*;/;
+
+/**
+ * 把 `@import "x.css"` 换成文件内容。
+ *
+ * **为什么必须内联**：grain 的 scoping 只处理 `<style>` 里的**规则**，`@import`
+ * 是 at-rule，被整条跳过。于是 `formPage.css` 里的
+ *
+ *     main { padding-top: 5em; }
+ *
+ * 这种裸选择器进不了 scope，一加载就全局生效 —— SPA 路由切走之后样式表还留在
+ * `<head>` 里，别的页面的 `<main>` 就白吃一个 5em（表现为「多出来一个 padding」）。
+ *
+ * 内联进来之后它就是普通规则，会被 scope 成 `main.grain-xxx`，只作用于自己。
+ *
+ * 只处理相对 / 绝对路径；裸包名（`@import "normalize.css"`）留给 Vite 自己解析。
+ *
+ * @returns 内联后的 CSS；没有 `@import` 时返回 null
+ */
+const inlineImports = (css: string, fromDir: string, deps: string[]): string | null => {
+    let current = css;
+    let changed = false;
+
+    // 嵌套 import 也展开；深度兜底防循环
+    for (let depth = 0; depth < 8; depth += 1) {
+        const match = REGEX_IMPORT.exec(current);
+
+        if (!match) break;
+
+        const specifier = match[1];
+
+        // 裸包名交给 Vite
+        if (!specifier.startsWith('.') && !specifier.startsWith('/')) break;
+
+        const target = resolve(fromDir, specifier);
+
+        let content: string;
+
+        try {
+            content = readFileSync(target, 'utf8');
+        } catch {
+            break;
+        }
+
+        deps.push(target);
+        current = current.replace(match[0], content);
+        changed = true;
+    }
+
+    return changed ? current : null;
+};
+
 /**
  * `grain:routes` -> 路由表。
  *
@@ -396,17 +449,32 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
         const lang = LANG_ATTRIBUTE.exec(attributes);
         const name = lang?.[1] ?? lang?.[2] ?? lang?.[3];
 
-        // `lang="css"` / 没写 lang：本来就是 CSS，不用过预处理器
-        if (!name || name === 'css') return null;
+        let css = block[2] ?? '';
+        let nextAttributes = attributes;
+        const deps: string[] = [];
 
-        if (!resolvedConfig) return null;
+        // ① `lang="less"` / `lang="scss"`：先过 Vite 的预处理器；`lang="css"` 本来就是 CSS
+        if (name && name !== 'css') {
+            if (!resolvedConfig) return null;
 
-        // 拿扩展名告诉 Vite 用哪个预处理器（它在 id 上看后缀，不看 query）
-        const result = await preprocessCSS(block[2] ?? '', `${file}.${name}`, resolvedConfig);
+            // 拿扩展名告诉 Vite 用哪个预处理器（它在 id 上看后缀，不看 query）
+            const result = await preprocessCSS(css, `${file}.${name}`, resolvedConfig);
+
+            css = result.code;
+            deps.push(...(result.deps ?? []));
+            nextAttributes = attributes.replace(LANG_ATTRIBUTE, '');
+        }
+
+        // ② `@import "x.css"`：内联进来，让它跟着组件一起被 scope
+        const inlined = inlineImports(css, dirname(file), deps);
+
+        if (inlined !== null) css = inlined;
+        // 两件事都没做，源码原样返回
+        else if (nextAttributes === attributes) return null;
 
         return {
-            code: code.replace(block[0], `<style${attributes.replace(LANG_ATTRIBUTE, '')}>${result.code}</style>`),
-            deps: [...(result.deps ?? [])]
+            code: code.replace(block[0], `<style${nextAttributes}>${css}</style>`),
+            deps
         };
     };
 
