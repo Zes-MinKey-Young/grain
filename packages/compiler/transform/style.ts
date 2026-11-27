@@ -171,7 +171,7 @@ function matchesNothing(selector: { children: List<CssNode> }): string | null {
     }
 
     for (const item of items.slice(start)) {
-        if (item.type === 'PseudoClassSelector' && item.name === 'root') return ':root';
+        // `:root` 不在这里：`addScope` 现在直接跳过它，不存在"匹配不到"的问题
         if (item.type === 'TypeSelector' && ROOT_SELECTORS.has(item.name)) return item.name;
     }
 
@@ -190,6 +190,29 @@ function matchesNothing(selector: { children: List<CssNode> }): string | null {
 function addScope(selector: { type: 'Selector'; children: List<CssNode> }, scopeId: string): void {
     const { items, global: fromGlobal } = expandGlobals(selector);
     if (items.length === 0) return;
+
+    /*
+     * 含 `:root` 的选择器**不加 scope**。
+     *
+     * `:root` 就是 `<html>`，而 `<html>` 上不会有 scope 类 —— 加了就变成
+     * `:root.grain-xxx`，永远匹配不到，里面的 CSS 变量整片失效（踩过一次：
+     * 布局塌成 0 高，只能靠 `:global(:root)` 绕）。
+     *
+     * Svelte 把这类选择器标成 `is_global_like` 直接不加类
+     * （`compiler/phases/2-analyze/css/css-analyze.js:176`）。含 `:has()` 的除外
+     * —— `:root.y:has(.x)` 里的 `.x` 仍然该 scope，Svelte 也是这么判的。
+     */
+    const hasRoot = items.some(
+        (item) => item.type === 'PseudoClassSelector' && item.name === 'root'
+    );
+
+    if (hasRoot) {
+        const hasHas = items.some(
+            (item) => item.type === 'PseudoClassSelector' && item.name === 'has'
+        );
+
+        if (!hasHas) return;
+    }
 
     // 最后一个组合器之后才是"目标元素"那一段
     let start = 0;

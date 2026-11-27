@@ -3,19 +3,47 @@ import { it, expect } from 'bun:test';
 
 import { compile } from '..';
 
-// scope 会给选择器最后一段加类。`:root` / `html` / `body` 自己当最后一段时，
-// 规则变成 `:root.grain-xxx`，没有任何元素带那个类 —— 整条规则永不匹配
-// （`<style>` 里定义的 CSS 变量会整片失效，实测踩过），所以给一条提示。
+/**
+ * scope 会给选择器最后一段加类，于是 `html` / `body` 自己当最后一段时会变成
+ * `html.grain-xxx` —— 没有任何元素带那个类，整条规则永不匹配。这种情况给提示。
+ *
+ * `:root` **不在此列**：它代表 `<html>`，加了类等于自废，所以 `addScope` 直接
+ * 跳过它（和 Svelte 的 `is_global_like` 一致）。
+ */
 
 const warnings = (style: string) =>
     compile(`<style>${style}</style><p>x</p>`, { filename: 'A.grain' }).warnings;
 
-it('warns about :root in a scoped style', () => {
-    const found = warnings(':root { --a: 1px }');
+const css = (style: string) =>
+    compile(`<style>${style}</style><p>x</p>`, { filename: 'A.grain' }).css;
 
-    expect(found.length).toBe(1);
-    expect(found[0]!.message).toContain(':root');
-    expect(found[0]!.message).toContain(':global(:root)');
+it(':root is left unscoped', () => {
+    const result = compile('<style>:root { --a: 1px }</style><p>x</p>', {
+        filename: 'A.grain'
+    });
+
+    // 加了 scop 类就匹配不到 `<html>`，CSS 变量会整片失效
+    expect(result.css).toContain(':root{--a:1px}');
+    expect(result.css).not.toContain('grain-');
+    expect(result.warnings.length).toBe(0);
+});
+
+it(':root:not(.y) is unscoped too', () => {
+    const result = compile('<style>:root:not(.y) { --a: 1px }</style><p>x</p>', {
+        filename: 'A.grain'
+    });
+
+    expect(result.css).toContain(':root:not(.y)');
+    expect(result.warnings.length).toBe(0);
+});
+
+it('a scoped rule next to :root still gets the class', () => {
+    const result = compile('<style>:root { --a: 1px } .box { color: red }</style><p>x</p>', {
+        filename: 'A.grain'
+    });
+
+    expect(result.css).toContain(':root{--a:1px}');
+    expect(result.css).toMatch(/\.box\.grain-[a-z0-9]+\{color:red\}/);
 });
 
 it('warns about html / body too', () => {
@@ -34,9 +62,9 @@ it('stays quiet when the root selector is not the target compound', () => {
 });
 
 it('reports the position inside the style block', () => {
-    const source = '<style>\n  :root { --a: 1px }\n</style>\n<p>x</p>';
+    const source = '<style>\n  body { color: red }\n</style>\n<p>x</p>';
     const found = compile(source, { filename: 'A.grain' }).warnings;
 
     expect(found.length).toBe(1);
-    expect(source.slice(found[0]!.start).startsWith(':root')).toBe(true);
+    expect(source.slice(found[0]!.start).startsWith('body')).toBe(true);
 });
