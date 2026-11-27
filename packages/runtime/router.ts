@@ -358,12 +358,39 @@ export function createRouter(options: {
 
         const href = anchor.getAttribute('href');
 
-        // 外链、空、带 target、下载的都放过
-        if (!href || href.startsWith('http') || href.startsWith('//') || anchor.hasAttribute('target') || anchor.hasAttribute('download')) return;
+        // 空、带 target、下载的都放过
+        if (!href || anchor.hasAttribute('target') || anchor.hasAttribute('download')) return;
+
+        /*
+         * 先解析成**绝对路径**再交给 navigate。
+         *
+         * `href="./import"` 这种相对写法很常见（主页那几个 nav-button 就是），
+         * 原样传进去 `navigate('./import')` 的话 `match(routes, './import')`
+         * 匹配不上 —— `found` 是 undefined，DOM 清空之后就没人挂载，表现是
+         * 「点进去一片白，F5 才正常」（F5 时 `location.pathname` 是绝对的
+         * `/import`，能匹配上）。
+         *
+         * 外链和有 hash 的页内锚点也走这条路：`origin` 不同就直接放过，
+         * 让浏览器整页跳。
+         */
+        let resolved: URL | null = null;
+
+        try {
+            resolved = typeof location === 'undefined' ? null : new URL(href, location.href);
+        } catch {
+            return;
+        }
+
+        if (!resolved) return;
+        if (typeof location === 'undefined') return;
+        if (resolved.origin !== location.origin) return;
+
+        // 只有 hash 变化（`#foo`）交给浏览器，别整页重渲染
+        if (resolved.pathname === location.pathname && resolved.search === location.search) return;
 
         event.preventDefault();
 
-        navigate(href);
+        navigate(`${resolved.pathname}${resolved.search}${resolved.hash}`);
     };
 
     const onPop = (): void => {

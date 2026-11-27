@@ -78,8 +78,12 @@ beforeEach(() => {
     target.textContent = '';
     listeners = new Map();
 
+    // `onClick` 会用 `new URL(href, location.href)` 把相对路径解析成绝对的
     (globalThis as Record<string, unknown>).location = {
-        get pathname() { return pathname; }
+        get pathname() { return pathname; },
+        get href() { return `http://localhost${pathname}`; },
+        origin: 'http://localhost',
+        search: ''
     };
     (globalThis as Record<string, unknown>).history = {
         pushState: (_: unknown, __: string, url: string) => pushed.push(url),
@@ -129,6 +133,26 @@ it('a throwing dispose does not block the next navigation', async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(pages).toEqual(['/record']);
+});
+
+/**
+ * 相对 href 要先解析成绝对路径再匹配路由。
+ *
+ * 主页那几个 nav-button 写的就是 `href="./import"`。原样交给 `navigate()`
+ * 会让 `match(routes, './import')` 匹配不上，DOM 清空后没人挂载 ——
+ * 表现是「点进去一片白，F5 才正常」（F5 时 `location.pathname` 是绝对的）。
+ */
+it('a relative href is resolved before matching', () => {
+    pathname = '/';
+
+    const router = createRouter({ routes, target });
+
+    router.start();
+
+    pushed = [];
+
+    expect(click('./record')).toBe(true);
+    expect(pushed).toEqual(['/record']);
 });
 
 it('normalizeBase', () => {
