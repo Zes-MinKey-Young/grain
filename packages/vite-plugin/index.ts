@@ -229,24 +229,34 @@ function toJson(root: Root): string {
  * 优先换掉这个组件自己的实例（`hotReplace`）—— 只重建它那一段 DOM，
  * 父组件、兄弟节点和父组件的状态都留着。
  *
- * 换不掉（它自己就是根组件、或者当前没有活着的实例）才退回"清空挂载点重新挂"；
- * 连挂载点都没有就 `invalidate()` 交给 Vite 往上冒泡。
+ * 换不掉、但自己是页面根组件（有 `mount.target`）时，清空挂载点重新挂。
+ *
+ * **两者都不成立就什么都不做**。这里以前是 `invalidate()`，那会把更新冒泡给
+ * 所有 importers：改一个深层组件，父组件、祖父组件全被刷一遍（dev 日志里
+ * "hmr update" 一次列出十几个文件就是这个），每个都 `replaceChildren` 重建，
+ * 于是 `#cover` 那种 `initialized ? 'none' : ''` 的 LOADING 遮罩层叠了好几层。
+ *
+ * 没有活着的实例，说明页面上现在就没有它 —— 下次挂载自然会用新模块，
+ * 不需要惊动任何人。
  */
 const hmrSnippet = (runtime: string) => `
 import { hotReplace as __grain_hotReplace } from ${JSON.stringify(runtime)};
 
 if (import.meta.hot) {
   import.meta.hot.accept((mod) => {
-    if (mod && mod.create && __grain_hotReplace(create, mod.create) > 0) return;
+    if (!mod) return;
 
+    // ① 换掉这个组件活着的实例
+    if (mod.create && __grain_hotReplace(create, mod.create) > 0) return;
+
+    // ② 没有实例、但它是页面根：清空挂载点重新挂
     const target = mount.target;
-    if (target && mod && mod.default) {
+    if (target && mod.default) {
       target.replaceChildren();
       mod.default(target);
-      return;
     }
 
-    import.meta.hot.invalidate();
+    // ③ 其余情况（子组件当前没挂载）什么都不做
   });
 }
 `;
