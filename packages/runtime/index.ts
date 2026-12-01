@@ -2120,6 +2120,20 @@ export function component(
  * @returns 换掉的实例数；0 表示这个组件现在没有活着的实例（比如它自己就是根组件），
  *          调用方该退回重新挂载。
  */
+/**
+ * 清掉所有**脱离 DOM** 的组件外壳。
+ *
+ * 页面根重建时（`hmrSnippet` 里的 `target.replaceChildren()`），整棵子树的
+ * 组件实例都会从 DOM 上脱落，但 `components` 这个模块级 Set 还攥着它们。
+ * 每个 shell 持有自己的 `nodes` / `props` / `current`（整棵子组件树），
+ * 不清理的话每 HMR 一次就泄漏一整套 —— 连续改几十次就是几个 GiB。
+ */
+export function disposeOrphans(): void {
+    for (const shell of [...components]) {
+        if (!shell.__grain.nodes[0]?.parentNode) components.delete(shell);
+    }
+}
+
 export function hotReplace(
     oldCreate: (props?: unknown, children?: unknown) => Updater,
     nextCreate: (props?: unknown, children?: unknown) => Updater
@@ -2128,19 +2142,34 @@ export function hotReplace(
     // `nextCreate()` 返回的是 Promise。返回 0 让调用方退回"清空挂载点重新挂"
     if ((nextCreate as { async?: boolean }).async) return 0;
 
+    // 先把孤儿摘掉：下面那句 `continue` 会跳过 create 对不上的 shell，
+    // 而页面根重建之后整棵子树都在那一批里
+    disposeOrphans();
+
     let replaced = 0;
 
     for (const shell of [...components]) {
         const meta = shell.__grain;
-        if (meta.create !== oldCreate) continue;
 
+        /*
+         * 先做一次**全量**清理：脱离 DOM 的实例直接从表里摘掉。
+         *
+         * 这里不看 `create` 引用。页面根重建（`hmrSnippet` 里的
+         * `target.replaceChildren()`）会把整棵子树的 DOM 清掉，那些 shell
+         * 的 create 跟本次的 `oldCreate` 对不上 —— 原来那句 `continue` 会
+         * 把它们**跳过**，于是永远留在 `components` 这个模块级 Set 里。
+         *
+         * 每个 shell 攥着自己的 `nodes` / `props` / `current`（整棵子组件树），
+         * 一次 HMR 泄漏一整套 `charts/[id]`，改几十次就是几个 GiB。
+         */
         const parent = meta.nodes[0]?.parentNode;
 
-        // 还没挂上、或者已经卸载了
         if (!parent) {
             components.delete(shell);
             continue;
         }
+
+        if (meta.create !== oldCreate) continue;
 
         const fresh = nextCreate(meta.props, meta.children);
 

@@ -240,7 +240,7 @@ function toJson(root: Root): string {
  * 不需要惊动任何人。
  */
 const hmrSnippet = (runtime: string) => `
-import { hotReplace as __grain_hotReplace } from ${JSON.stringify(runtime)};
+import { hotReplace as __grain_hotReplace, disposeOrphans as __grain_disposeOrphans } from ${JSON.stringify(runtime)};
 
 if (import.meta.hot) {
   import.meta.hot.accept((mod) => {
@@ -252,6 +252,9 @@ if (import.meta.hot) {
     // ② 没有实例、但它是页面根：清空挂载点重新挂
     const target = mount.target;
     if (target && mod.default) {
+      // 重建前先摘掉整棵旧子树，否则 components 表里会一直留着它们
+      __grain_disposeOrphans();
+
       target.replaceChildren();
       mod.default(target);
     }
