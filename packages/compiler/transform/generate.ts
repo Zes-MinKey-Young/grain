@@ -438,6 +438,18 @@ function hasTopLevelAwait(block: Script | null): boolean {
     return found;
 }
 
+/**
+ * `<script onmount>` 末尾是不是 `return () => {...}`（卸载时清理）。
+ *
+ * 只认**最后一个顶层语句**：写在前面的 `return` 本来就跑不到（它会把 `create`
+ * 提前返回掉，连组件外壳都建不出来），所以不去猜它想干嘛。
+ */
+function onmountReturnsCleanup(content: Script): boolean {
+    const last = content.body[content.body.length - 1];
+
+    return last?.type === 'ReturnStatement' && last.argument != null;
+}
+
 /** 找出 `$props()` 解构里用 `$bindable(...)` 声明的项 */
 function findBindables(block: Script, source: string): BindableInfo[] {
     const found: BindableInfo[] = [];
@@ -1208,6 +1220,7 @@ class Generator {
     private needsBound = false;
     /** 用到了 creList（`{#for ...}`） */
     private needsList = false;
+
     /**
      * 容器变量 -> 那个 `for` 产出的列表。
      *
@@ -1366,6 +1379,10 @@ class Generator {
         if (this.needsText) imported.push('creText');
         if (this.needsBound) imported.push('creBound');
         if (this.needsList) imported.push('creList');
+        // 直接判断，不能靠生成实例代码时置的标志 —— import 列表比那段拼得早
+        if (this.root.onmount && onmountReturnsCleanup(this.root.onmount.content)) {
+            imported.push('registerCleanup');
+        }
         /*
          * dev 下**无条件** import `guard`。
          *
@@ -1476,7 +1493,32 @@ class Generator {
             const reactive = [...this.reactiveWrites(writes)];
             const updates = this.updateCalls(new Set(reactive));
 
-            instance.push('', '/* <script onmount> */', onmount.body, updates ? ` ${updates}` : '');
+            if (onmountReturnsCleanup(this.root.onmount!.content)) {
+                /*
+                 * `<script onmount>` 末尾 `return () => {...}` = 卸载时清理。
+                 *
+                 * 包一层箭头 IIFE 才拿得到那个返回值 —— 直接跑的话 `return`
+                 * 会把 `create` 整个返回掉，连下面的 `component(...)` 都到不了。
+                 *
+                 * 作用域是安全的：`bind:this` 声明的变量在**外面**（`instance`
+                 * 里更早的位置）声明，IIFE 里照样能看见、能赋值。
+                 */
+                // 一个组件只有一个 `<script onmount>`，不需要编号
+                const cleanup = '__mountCleanup';
+
+                instance.push(
+                    '',
+                    '/* <script onmount> */',
+                    `const ${cleanup} = (() => {`,
+                    onmount.body,
+                    updates ? ` ${updates}` : '',
+                    '})();',
+                    // `undefined` 也照传：`registerCleanup` 会忽略非函数
+                    `registerCleanup(${cleanup});`
+                );
+            } else {
+                instance.push('', '/* <script onmount> */', onmount.body, updates ? ` ${updates}` : '');
+            }
         }
 
         // 套一层稳定的外壳：HMR 换实例时只换里面，父组件持有的引用不动

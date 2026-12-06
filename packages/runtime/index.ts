@@ -42,6 +42,8 @@ interface ComponentMeta {
     nodes: Node[];
     /** 内层实例 */
     current: Updater;
+    /** `<script onmount>` 的 `return` 交回来的清理函数（见 `registerCleanup`） */
+    cleanups?: (() => void)[];
 }
 
 export interface Binding<T = unknown> {
@@ -1311,6 +1313,62 @@ const TEXT_NODE = 3;
 /** 活着的组件外壳，`hotReplace` 遍历它找要重建的实例 */
 const components = new Set<ComponentShell>();
 
+/**
+ * 正在创建的组件交上来的清理函数。
+ *
+ * 不需要作用域栈：`component()` 总是在**该实例的** `<script onmount>` 之后立刻
+ * 被调用（产物里 `return component(...)` 是 `create` 的最后一句），所以谁注册的
+ * 就由谁的 `component()` 取走。子组件的注册在它自己的 `create` 里就被取走了，
+ * 不会串到父组件。
+ */
+let pendingCleanups: (() => void)[] | null = null;
+
+/**
+ * 登记一个清理函数，在这个组件被销毁时调用。
+ *
+ * 用法是让 `<script onmount>` **返回**它：
+ *
+ * ```grain
+ * <script onmount>
+ *     const timer = setInterval(tick, 1000);
+ *
+ *     return () => clearInterval(timer);
+ * </script>
+ * ```
+ *
+ * 编译器会把那个 `return` 换成对本函数的调用，所以它等价于
+ * `registerCleanup(() => clearInterval(timer))`。
+ *
+ * 不在组件创建期间调用（比如在模块顶层）时什么也不做 —— 与其挂到一个不相关的
+ * 组件上，不如安静地忽略。
+ */
+export function registerCleanup(cleanup: unknown): void {
+    if (typeof cleanup !== 'function') return;
+
+    (pendingCleanups ??= []).push(cleanup as () => void);
+}
+
+/**
+ * 跑掉一个组件登记的清理函数（幂等：跑完就清空）。
+ *
+ * 某个清理抛错不该挡住其它清理，所以逐个 try。
+ */
+function runCleanups(shell: { __grain: ComponentMeta }): void {
+    const list = shell.__grain.cleanups;
+
+    if (!list || list.length === 0) return;
+
+    shell.__grain.cleanups = [];
+
+    for (const cleanup of list) {
+        try {
+            cleanup();
+        } catch (error) {
+            console.error('[grain] 组件清理函数抛错', error);
+        }
+    }
+}
+
 interface Slot {
     /** 属性更新器没有锚点——它不改 DOM，只是把新 props 推给子组件 */
     anchor: Comment | null;
@@ -2025,6 +2083,14 @@ class ShellImpl {
 
         this.wires.clear();
 
+        /*
+         * `<script onmount>` 交回来的清理函数（定时器、objectURL、全局监听…）。
+         *
+         * 放在最后：先把内部实例收掉，再跑用户自己的清理 —— 用户那段可能还会
+         * 读自己的组件状态。
+         */
+        runCleanups(this as unknown as { __grain: ComponentMeta });
+
         (this.current as unknown as { dispose?: () => void })?.dispose?.();
     }
 
@@ -2094,11 +2160,20 @@ export function component(
     props: unknown,
     children: unknown
 ): Updater {
+    /*
+     * 外壳本身可调用，但那是**更新通道**（`apply` 陷阱 → `invoke`）。
+     * 销毁走的是 `.dispose()`，见 `ShellImpl.prototype.dispose`。
+     */
     const self = function () {} as unknown as ShellImpl;
 
     Object.setPrototypeOf(self, ShellImpl.prototype);
 
     self.init(instance, create, props, children);
+
+    // `create` 刚跑完（`onmount` 在里面），把它交上来的清理函数认领过来
+    self.__grain.cleanups = pendingCleanups ?? [];
+
+    pendingCleanups = null;
 
     // 首次挂载也要给 props 里的绑定值接线（之后每次 setProps 会再走一遍）
     (self as unknown as { wireProps?: () => void }).wireProps?.();
@@ -2130,7 +2205,11 @@ export function component(
  */
 export function disposeOrphans(): void {
     for (const shell of [...components]) {
-        if (!shell.__grain.nodes[0]?.parentNode) components.delete(shell);
+        if (!shell.__grain.nodes[0]?.parentNode) {
+            // 脱离 DOM 的实例顺手把清理函数跑掉，否则定时器 / 监听器会留着
+            runCleanups(shell);
+            components.delete(shell);
+        }
     }
 }
 

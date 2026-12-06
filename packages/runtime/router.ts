@@ -302,7 +302,19 @@ export function createRouter(options: {
         if (!dispose) return;
 
         try {
-            dispose();
+            /*
+             * 优先用页面的 `.dispose()`。
+             *
+             * 外壳是**可调用**的，但那个通道是「更新」（`apply` 陷阱 → `invoke`），
+             * 直接 `dispose()` 只会再渲染一次，什么也不会释放。真正的清理
+             * （`<script onmount>` 返回的函数）挂在 `.dispose()` 上。
+             *
+             * 老产物里没有这个方法，退回直接调用，行为不变。
+             */
+            const target = dispose as unknown as { dispose?: () => void };
+
+            if (typeof target.dispose === 'function') target.dispose();
+            else dispose();
         } catch (error) {
             console.error('[router] 上一个页面卸载时抛错', error);
         }
