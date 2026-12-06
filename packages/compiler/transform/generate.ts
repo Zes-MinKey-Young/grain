@@ -13,7 +13,8 @@ import type {
     NodeDecl,
     Root,
     Script,
-    TemplateNode
+    TemplateNode,
+    TSProgram
 } from '../types.js';
 // npm 上的 typescript 是 CommonJS：ESM 里具名导入它，Node 认不出具名导出
 // （打包工具会替我们转换，但发布出去的 dist 是直接被 Node 加载的）
@@ -444,7 +445,7 @@ function hasTopLevelAwait(block: Script | null): boolean {
  * 只认**最后一个顶层语句**：写在前面的 `return` 本来就跑不到（它会把 `create`
  * 提前返回掉，连组件外壳都建不出来），所以不去猜它想干嘛。
  */
-function onmountReturnsCleanup(content: Script): boolean {
+function onmountReturnsCleanup(content: TSProgram): boolean {
     const last = content.body[content.body.length - 1];
 
     return last?.type === 'ReturnStatement' && last.argument != null;
