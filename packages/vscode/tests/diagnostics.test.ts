@@ -59,6 +59,22 @@ it('a loop variable is not shadowed by a local inside <script onmount>', () => {
     expect(analyze(source, 'App.grain').semantic()).toEqual([]);
 });
 
+it('the cleanup return in <script onmount> is not reported as top-level return', () => {
+    // 编译器会把它包进 IIFE 交给 registerCleanup；虚拟文件里它在顶层，
+    // TS 的 "return 只能在函数体里" 是布局假阳性
+    const source = `<script>
+    let timer = 0;
+</script>
+
+<script onmount>
+    timer = setInterval(() => {}, 1000);
+
+    return () => clearInterval(timer);
+</script>`;
+
+    expect(analyze(source, 'App.grain').semantic()).toEqual([]);
+});
+
 it('a bind:this variable is not reported as used before assignment', () => {
     // The assignment happens at runtime (`"this": ($el) => { canvas = $el; }`),
     // so the virtual file cannot show it

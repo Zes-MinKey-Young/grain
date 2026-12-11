@@ -1375,6 +1375,15 @@ const REGEX_IMPLICIT_ANY = /implicitly has an 'any' type/;
 const REGEX_MACRO_PLACEHOLDER = /Variable '_macro\$\d+' is used before being assigned/;
 
 /**
+ * `<script onmount>` 末尾的 `return () => {...}` 是合法的卸载清理。
+ *
+ * 编译器会把它包进 IIFE 再交给 `registerCleanup`，但扩展的虚拟文件把
+ * onmount 内容铺在**顶层** —— TS 于是报“return 只能在函数体里”。
+ * 这是虚拟文件布局的假阳性，只过滤落在这个块里的这一条。
+ */
+const REGEX_ONMOUNT_RETURN = /A 'return' statement can only be used within a function body/;
+
+/**
  * 针对 `bind:this` 变量的、**不成立**的诊断。
  *
  * 那次赋值是运行时做的（`"this": ($el) => { box = $el; }`），虚拟文件里体现不出来。
@@ -2477,6 +2486,16 @@ export function analyze(source: string, filename: string): Analysis {
 
             for (const problem of typescriptService.semanticProblems(virtual)) {
                 if (REGEX_MACRO_PLACEHOLDER.test(problem.message)) continue;
+
+                // onmount 的卸载 `return`：虚拟文件里它在顶层，不是用户写错
+                if (
+                    REGEX_ONMOUNT_RETURN.test(problem.message) &&
+                    root?.onmount &&
+                    problem.start >= root.onmount.contentStart &&
+                    problem.start <= root.onmount.contentEnd
+                ) {
+                    continue;
+                }
 
                 // `bind:this` 会给变量赋值 —— 所以"使用前未赋值"和"隐式 any"都不成立。
                 // 虚拟文件里体现不出那次赋值（它是运行时做的），过滤掉
