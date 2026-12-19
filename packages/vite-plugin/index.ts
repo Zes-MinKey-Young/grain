@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,7 +36,7 @@ const AST_QUERY = 'grain-ast';
  * 而且排除 `node_modules`，我们正是从那儿拿插件）。所以 dev 下盯着这两个文件，
  * 一变就重启 —— 改完编译器不用再手动重启 `tauri dev`。
  */
-const PLUGIN_DIST = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_DIST = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const SELF_DIST = [resolve(PLUGIN_DIST, 'index.js'), resolve(PLUGIN_DIST, '..', 'compiler', 'index.js')];
 
 /**
@@ -611,10 +611,37 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
         // Vite 认 tsconfig 的 `paths`，但默认是关的（resolve.tsconfigPaths）。
         // 项目里 alias 很常用，这里替用户打开；自己设过就听他的
         config(config) {
+            /*
+             * 文件写入不是原子的：编辑器 / agent 保存时先 truncate 再写入。
+             * Vite 的文件监听可能在中途触发并读到空内容，接着把空编译结果缓存住，
+             * 之后 F5 一直 304 都是空的。
+             *
+             * `awaitWriteFinish` 让 watcher 等文件大小稳定后再发 change 事件，
+             * 从源头避开「写到一半被读走」；用户自己配过就不覆盖。
+             */
+            const existingWatch =
+                config.server?.watch && !Array.isArray(config.server.watch)
+                    ? config.server.watch
+                    : {};
+            const watch = {
+                ...existingWatch,
+                ...(existingWatch.awaitWriteFinish
+                    ? {}
+                    : {
+                          awaitWriteFinish: {
+                              stabilityThreshold: 120,
+                              pollInterval: 30
+                          }
+                      })
+            };
+
             const base = {
                 resolve: {
                     ...config.resolve,
                     tsconfigPaths: config.resolve?.tsconfigPaths ?? true
+                },
+                server: {
+                    watch
                 }
             };
 
@@ -790,7 +817,36 @@ export default function grain(options: GrainPluginOptions = {}): Plugin {
                 return null;
             }
 
-            const { js, css, scopeId, map } = await compileFile(file, code);
+            let source = code;
+
+            if (isDev && source.trim() === '') {
+                /*
+                 * 第二层兜底：即使 watcher 还是撞上了写入中途，也绝不把空源码
+                 * 编译成“空组件”塞进模块图缓存。
+                 *
+                 * 先直接从磁盘重读并稍等重试；如果文件确实还空着就抛错，
+                 * 页面会显示错误而不是静默空白，等文件写完后下一次请求恢复。
+                 */
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                    try {
+                        source = readFileSync(file, 'utf8');
+                    } catch {
+                        source = '';
+                    }
+
+                    if (source.trim() !== '') break;
+
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+
+                if (source.trim() === '') {
+                    throw new Error(
+                        `[grain] ${file} 内容为空：文件可能还在写入中，写完后刷新页面即可`
+                    );
+                }
+            }
+
+            const { js, css, scopeId, map } = await compileFile(file, source);
 
             /*
              * 样式**内联进 JS**，不再 `import "?grain-style.css"` 交给 Vite 提取。
