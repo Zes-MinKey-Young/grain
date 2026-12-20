@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: read
+  # npm trusted publishing 通过 GitHub OIDC 鉴权，不需要 NPM_TOKEN
+  id-token: write
 
 jobs:
   publish:
@@ -22,9 +24,12 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
           cache: pnpm
+
+      - name: Update npm
+        run: npm install -g npm@latest && npm --version
 
       # 打包用的是 bun，不是 node：
       # - @graints/vite-plugin 的 build（`bun build ../compiler/index.ts` 等）
@@ -71,8 +76,6 @@ jobs:
 
       - name: Publish packages
         shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           # 重跑 workflow 时，已发布成功的包直接跳过，避免卡住后面的包
           publish() {

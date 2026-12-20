@@ -3,6 +3,10 @@
     "version": "0.5.0",
     "description": "Runtime for compiled Grain components",
     "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/Zes-MinKey-Young/grain.git"
+    },
     "type": "module",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
