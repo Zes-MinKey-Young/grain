@@ -1,56 +1,90 @@
 name: publish
 
-# 发布到 npm。手动点 "Run workflow"，或者 push 一个 v* 的 tag。
+# 发布到 npm。推 v* tag 触发（由 scripts/release.mjs 打 tag），或手动点 "Run workflow"。
 on:
-    workflow_dispatch:
-    push:
-        tags:
-            - 'v*'
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-    publish:
-        runs-on: ubuntu-latest
-        permissions:
-            contents: read
-        steps:
-            - uses: actions/checkout@v4
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-            - uses: pnpm/action-setup@v4
-              with:
-                  version: 10
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
 
-            - uses: actions/setup-node@v4
-              with:
-                  node-version: 22
-                  registry-url: https://registry.npmjs.org
-                  cache: pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
 
-            # 打包用的是 bun，不是 node：
-            # - @graints/vite-plugin 的 build（`bun build ../compiler/index.ts` 等）
-            # - grain-vscode 的 bundle（`bun build ./src/extension.ts`）
-            # 没这一步的话 `pnpm packages:build` 直接 `bun: command not found`
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  # 跟本地开发保持一致，免得产物行为悄悄不一样
-                  bun-version: 1.4.4
+      # 打包用的是 bun，不是 node：
+      # - @graints/vite-plugin 的 build（`bun build ../compiler/index.ts` 等）
+      # - grain-vscode 的 bundle（`bun build ./src/extension.ts`）
+      # 没这一步的话 `pnpm packages:build` 直接 `bun: command not found`
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # 跟本地开发保持一致，免得产物行为悄悄不一样
+          bun-version: 1.4.4
 
-            # 只编译 TS，不需要任何原生模块的构建脚本（keytar / esbuild 之类）
-            - run: pnpm install --ignore-scripts --no-frozen-lockfile
+      - name: Verify versions
+        shell: bash
+        run: |
+          version_of() {
+            node -e "const fs=require('fs');console.log(JSON.parse(fs.readFileSync(process.argv[1],'utf8').replace(/^\uFEFF/,'')).version)" "$1"
+          }
 
-            # 产物：packages/runtime/dist 与 packages/vite-plugin/dist
-            - run: pnpm packages:build
+          VERSION=$(version_of packages/runtime/package.json)
+          VITE=$(version_of packages/vite-plugin/package.json)
+          CREATE=$(version_of packages/create-grain/package.json)
 
-            - run: npm publish --access public
-              working-directory: packages/runtime
-              env:
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          if [[ "$VERSION" != "$VITE" || "$VERSION" != "$CREATE" ]]; then
+            echo "三个包的版本号不一致: runtime=$VERSION vite-plugin=$VITE create-grain=$CREATE"
+            exit 1
+          fi
 
-            - run: npm publish --access public
-              working-directory: packages/vite-plugin
-              env:
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "tag $GITHUB_REF_NAME 与包版本 v$VERSION 不一致"
+            exit 1
+          fi
 
-            - run: npm publish --access public
-              working-directory: packages/create-grain
-              env:
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # 预发布版本放到对应 dist-tag，不顶掉 latest
+          DIST_TAG=$(node -e "const v=process.argv[1];console.log((v.match(/-(alpha|beta|rc)/)||[])[1]||'latest')" "$VERSION")
+
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "DIST_TAG=$DIST_TAG" >> "$GITHUB_ENV"
+          echo "version=$VERSION dist-tag=$DIST_TAG"
+
+      # 只编译 TS，不需要任何原生模块的构建脚本（keytar / esbuild 之类）
+      - run: pnpm install --ignore-scripts --no-frozen-lockfile
+
+      # 产物：packages/runtime/dist 与 packages/vite-plugin/dist
+      - run: pnpm packages:build
+
+      - name: Publish packages
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # 重跑 workflow 时，已发布成功的包直接跳过，避免卡住后面的包
+          publish() {
+            local dir="$1" pkg="$2"
+            if npm view "$pkg@$VERSION" version >/dev/null 2>&1; then
+              echo "$pkg@$VERSION 已发布，跳过"
+              return 0
+            fi
+            echo "publishing $pkg@$VERSION with tag $DIST_TAG"
+            (cd "$dir" && npm publish --access public --tag "$DIST_TAG")
+          }
+
+          publish packages/runtime @graints/runtime
+          publish packages/vite-plugin @graints/vite-plugin
+          publish packages/create-grain @graints/create-grain
