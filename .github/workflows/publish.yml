@@ -38,9 +38,7 @@ jobs:
           node -e "const p=JSON.parse(Buffer.from(process.argv[1].split('.')[1],'base64url').toString()); console.log(JSON.stringify({repository:p.repository, repository_owner:p.repository_owner, job_workflow_ref:p.job_workflow_ref, ref:p.ref, event_name:p.event_name, repository_visibility:p.repository_visibility},null,2))" "$TOKEN"
           for name in "@graints%2Fruntime" "@graints%2Fvite-plugin" "@graints%2Fcreate-grain" "kipphi" "kipphi-player"; do
             echo "--- $name"
-            curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$name" -w "
-HTTP %{http_code}
-"
+            curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$name" -w '\nHTTP %{http_code}\n'
           done
 
       # 打包用的是 bun，不是 node：
