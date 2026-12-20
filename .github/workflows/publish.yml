@@ -85,7 +85,7 @@ jobs:
               return 0
             fi
             echo "publishing $pkg@$VERSION with tag $DIST_TAG"
-            (cd "$dir" && npm publish --access public --tag "$DIST_TAG")
+            (cd "$dir" && npm publish --access public --tag "$DIST_TAG" --loglevel verbose)
           }
 
           publish packages/runtime @graints/runtime
