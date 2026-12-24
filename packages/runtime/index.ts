@@ -1269,10 +1269,12 @@ function resolveMount(at: Mount | undefined, self?: UpdaterImpl): { parent: Node
         // 父是组件根（fragment）：它的孩子都插在同一个参照节点之前。
         // fragment 没有自己的元素，`anchors` 里也不会有东西 —— 不认这个的话，
         // 组件的根元素会一路 append 到末尾（跑到后面的兄弟后面去）
-        if (owner?.insertBefore) return { parent: host, before: owner.insertBefore };
-
-        // 这个槽位可能没有锚点（孩子带着插入位置单独发射，槽里留的是 `null` 占位）——
-        // 往后找第一个有锚点的兄弟，插在它前面；都没有就追加到末尾
+        //
+        // 但静态孩子是后发射的（编译器给 `{ parent, index }`），不能直接插在
+        // `insertBefore` 前面：组件根里的动态 `{#if}` 孩子已经在 `creFragment`
+        // 阶段先插到那里了，再插同一个参照点会落到它们**后面**（根级 `{#if}`
+        // 跑到标题前面就是这么来的）。先按 `index` 找后面第一个已有锚点的
+        // 兄弟，找不到才退回调用方给的插入点。
         const anchors = owner?.anchors ?? [];
 
         let before: Node | null = null;
@@ -1286,6 +1288,8 @@ function resolveMount(at: Mount | undefined, self?: UpdaterImpl): { parent: Node
                 break;
             }
         }
+
+        if (!before && owner?.insertBefore) before = owner.insertBefore;
 
         return { parent: host, before };
     }

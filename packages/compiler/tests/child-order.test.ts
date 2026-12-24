@@ -172,3 +172,33 @@ it('keeps a component above its following element (secondary sidebar)', async ()
     expect(childNames(sidebar)).toEqual(['div', 'div']);
     expect(sidebar.querySelector('.judgelines-manager')!.textContent).toBe('content');
 });
+
+it('keeps a component root {#if} after the static children before it', async () => {
+    // 组件根同时有静态孩子和动态 `{#if}`：`{#if}` 在 creFragment 阶段先落位，
+    // 后发射的静态孩子必须按 index 插到它前面，不能因为父级有插入参照点就排到后面。
+    await build(`<script>
+    let { flag } = $props<{ flag: boolean }>();
+</script>
+
+<div class="head">head</div>
+<div class="body">body</div>
+{#if flag}
+    <div class="effect">effect</div>
+{/if}`, 'if-after-static');
+
+    const target = await mount(`<script>
+    import IfAfterStatic from './if-after-static.ts';
+</script>
+
+<div class="padded">
+    <IfAfterStatic flag={true} />
+</div>`);
+
+    const padded = target.querySelector('.padded')!;
+
+    expect([...padded.children].map((node) => node.className)).toEqual([
+        'head',
+        'body',
+        'effect'
+    ]);
+});
