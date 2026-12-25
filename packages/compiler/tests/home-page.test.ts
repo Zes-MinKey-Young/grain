@@ -47,7 +47,10 @@ it('removes the "no charts" branch once the charts arrive', async () => {
                 { identifier: 'a', title: 'A', type: 'KPA2', image: null, chartPath: '', illustration: '', lastModified: 0 },
                 { identifier: 'b', title: 'B', type: 'KPA2', image: null, chartPath: '', illustration: '', lastModified: 0 }
             ];
-        }`
+        }
+        export async function disposeChart() {}
+        export async function openPath() {}
+        export async function readChart() { return null; }`
     );
 
     const navigator = await stub(
@@ -70,11 +73,22 @@ export default function mount() {}
 mount.create = create;`
     );
 
+    const dialog = await stub(
+        'home-dialog',
+        `import { component, creFragment } from '${runtimePath.replace(/\\/g, '/')}';
+export function create(props = {}, children = null, __at) {
+    return component(creFragment([], __at), create, props, children);
+}
+export default function mount() {}
+mount.create = create;`
+    );
+
     const source = (await Bun.file(APP).text())
         .replace(/from "#\/i18n"/g, `from './home-i18n.ts'`)
         .replace(/from "#\/background"/g, `from './home-bg.ts'`)
         .replace(/from "#\/components\/Navigator.grain"/g, `from '${navigator}'`)
-        .replace(/from "#\/components\/ImageLoader.grain"/g, `from '${imageLoader}'`);
+        .replace(/from "#\/components\/ImageLoader.grain"/g, `from '${imageLoader}'`)
+        .replace(/from "#\/components\/dialogs\/(?:CreateChartDialog|ImportChartDialog|ExportChartDialog)\.grain"/g, `from '${dialog}'`);
 
     const js = compile(source, { runtimeModule: runtimePath, filename: 'home.grain' }).js;
     const file = tmp(`home-${Math.random().toString(36).slice(2)}.ts`);
@@ -92,6 +106,6 @@ mount.create = create;`
 
     const content = target.querySelector('#content')!;
 
-    expect(target.querySelectorAll('.chart').length).toBe(2);
+    expect(target.querySelectorAll('.chart-item').length).toBe(2);
     expect(content.textContent!.includes('NOTHING-HERE')).toBe(false);
 });
