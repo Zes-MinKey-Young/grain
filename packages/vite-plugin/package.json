@@ -1,6 +1,6 @@
 ﻿{
     "name": "@graints/vite-plugin",
-    "version": "0.5.2",
+    "version": "0.5.3",
     "description": "Vite plugin that compiles .grain components",
     "license": "MIT",
     "repository": {
